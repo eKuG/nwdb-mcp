@@ -1,11 +1,10 @@
-# nwdb crates — purpose, key types, dependencies
+# nwdb crates: purpose, key types, dependencies
 
 14 crates. Dependency lists are exact (regular vs dev, from each Cargo.toml).
-Line/file counts are from the repo at the time of writing.
 
-## Layer 0 — foundation
+## Layer 0: foundation
 
-### `core` (nwdb-core) — 21 files, 6.8k lines, deps: none
+### `core` (nwdb-core): deps: none
 The types every other crate shares. `TraceId`, `SpanId`, `Error`/`Result`,
 time windows (`window_start`), `BatchLimits` (byte-bounded buffers). The span
 table: schema, `SpanRecord`, `SpanBatchBuilder`, `SpanColumns`. The seven origin
@@ -20,7 +19,7 @@ resource shared by many spans is not copied into every row. The log table
 (`spans` default, `annotations`, `logs`, `metrics`). `table_of` says whether a
 batch is a span/log/metric batch and refuses anything else.
 
-### `payload` (nwdb-payload) — 10 files, 3.6k lines, deps: core; dev: testkit
+### `payload` (nwdb-payload): deps: core; dev: testkit
 Large-text storage for parts. Agent traces re-send the system prompt, tool defs,
 and the whole conversation, so 92–97% of a part's text repeats earlier text.
 Each distinct piece of text is stored **once per part**; span rows reference it.
@@ -30,23 +29,23 @@ Knows nothing about spans or OTLP. The cut decision lives in
 `json_array_elements` (the JSON array scanner), `PieceWriter`/`PieceReader`
 (the piece store, `pieces.blk` + `pieces.idx`). Same bytes -> same id.
 
-### `textindex` (nwdb-textindex) — 29 files, 7.5k lines, deps: core; dev: testkit
+### `textindex` (nwdb-textindex): deps: core; dev: testkit
 The full-text index: an inverted index over documents `(doc id: u32, bytes)`,
 written and read through its own file format. Knows nothing about spans, traces
 or parts. The database indexes each distinct piece of message text once, so a
 phrase is checked once however many spans repeat it (experiment B measured this:
 an index over pieces is ~5x smaller and ~17x cheaper to build than one over spans).
 
-## Layer 1 — log & metadata
+## Layer 1: log & metadata
 
-### `wal` (nwdb-wal) — 7 files, 3.1k lines, deps: core; dev: testkit
+### `wal` (nwdb-wal): deps: core; dev: testkit
 The write-ahead log. An ingest request is appended and acknowledged to the sender
 only after the log is synced to disk. Group commit: the log's thread syncs a group
 of records and runs each record's callback in log order. A record the log failed
 gets the log's error (`Fatal`). Damage in the middle of the log is reported and
 the file left alone; a torn tail is repaired automatically.
 
-### `manifest` (nwdb-manifest) — 10 files, 2.3k lines, deps: core
+### `manifest` (nwdb-manifest): deps: core
 The manifest lists the parts that are live and records how far the write-ahead log
 has been written into parts. Parts are immutable, so this is the one piece of
 mutable metadata. A reader calls `Manifest::current()` -> an `Arc<ManifestState>`
@@ -57,32 +56,33 @@ part list, so it costs O(parts). Files are named by version as 20 decimal digits
 plus `.json` (e.g. `00000000000000000007.json`), never modified once published.
 Version 0 is the empty state before any commit.
 
-## Layer 2 — storage format
+## Layer 2: storage format
 
-### `segment` (nwdb-segment) — 85 files, 32k lines, deps: core, payload, textindex; dev: testkit
+### `segment` (nwdb-segment): deps: core, payload, textindex; dev: testkit
 One immutable part: span rows with a trace's spans **adjacent** (time-windowed),
 a trace index, and a per-trace summary. Writer and reader. Sub-modules: `logs/`,
 `metrics/`, `annotation/`. The part writer applies the `PayloadSplitter` and
 decides which cuts are worth a piece (a floor on their length, a ceiling on their
 number).
 
-### `store` (nwdb-store) — 15 files, 3.4k lines, deps: core, manifest; dev: segment, payload, textindex
-The storage abstraction: local disk or an object store (S3/Azure/GCS via HTTPS).
+### `store` (nwdb-store): deps: core, manifest; dev: segment, payload, textindex
+The storage abstraction: local disk or an object store (`s3://`, `az://`, `gs://`).
 `bucket.rs`, `cache.rs`, `counted.rs`, `object.rs`, `part.rs`, `runtime.rs`,
-`testing.rs`. Suffix ranges ("the last N bytes") are never sent (the Azurite
+`testing.rs`. Suffix ranges ("the last N bytes") are never sent (a storage
 emulator answers them wrongly, and the database knows every size). An error whose
 causes include an I/O error of kind end-of-file or not-found is `Other`: the
 object is not known to be missing.
 
-## Layer 3 — ingest doors
+## Layer 3: ingest doors
 
-### `otlp` (nwdb-otlp) — 33 files, 13k lines, deps: core, payload, semconv; dev: segment, testkit
+### `otlp` (nwdb-otlp): deps: core, payload, semconv; dev: segment, testkit
 The OTLP receiver/decoder/splitter. `decode.rs`, `encode.rs`, `metrics.rs`,
 `repair.rs`, `splitter.rs`, `stream.rs`, `walk.rs`, `wire.rs`. An OTel-Arrow
 batch is translated at the door into ordinary OTLP requests, so both protocols
-take the same path to the log.
+take the same path to the log. The `graph` module derives the entity graph from the
+span rows of whole traces.
 
-### `otap` (nwdb-otap) — 15 files, 9.6k lines, deps: none; dev: core, otlp
+### `otap` (nwdb-otap): deps: none; dev: core, otlp
 Decodes the OpenTelemetry Arrow (OTAP) wire format of one gRPC stream into OTLP
 export requests, for traces, logs and metrics. No async runtime, no gRPC or
 protobuf library; the caller hands it the bytes of each `BatchArrowRecords`
@@ -90,7 +90,7 @@ message. A `Stream` holds the Arrow dictionaries of one gRPC stream; after any
 error from `decode` the stream cannot be used again. `measure` reads the message
 and its IPC headers and allocates nothing from what they declare.
 
-### `semconv` (nwdb-semconv) — 4 files, 1.2k lines, deps: none
+### `semconv` (nwdb-semconv): deps: none
 Names that mean the same thing in the OpenTelemetry semantic conventions, as two
 sorted static tables: attribute keys and metric names. `attr_names("http.method")`
 -> `Some(["http.method", "http.request.method"])`; `current_attr("db.statement")`
@@ -101,9 +101,9 @@ or one-way: asking for the generic new name may read the old specific name; the
 reverse is wrong (`db.cassandra.keyspace` would find the `db.namespace` of every
 database).
 
-## Layer 4 — the engine
+## Layer 4: the engine
 
-### `engine` (nwdb-engine) — 106 files, 55k lines (biggest crate), deps: core, wal, segment, textindex, manifest, store; dev: testkit
+### `engine` (nwdb-engine): deps: core, wal, segment, textindex, manifest, store; dev: testkit
 The storage engine. It wires the write-ahead log, a memory buffer, immutable parts
 and the manifest together: a request is logged, acknowledged once durable, visible
 to queries, later written into parts, and survives a crash at any point. It is a
@@ -125,30 +125,31 @@ library; the OTLP door and the server call it.
 Modules: `bucket.rs`, `compaction.rs`, `flush.rs`, `logs.rs`, `maintenance.rs`,
 `metric_math.rs`, `metric_read.rs`, `query.rs`, `scan/` (annotations, logs,
 metrics, spans, traces), `search.rs`, `split.rs`, `rows.rs`, `rivals.rs`,
-`replace_tests.rs`, plus `bin/nwdb-crashtest.rs` (a test tool, the child process
+`whole.rs` (walks every whole trace that starts in a time range, for the graph
+routes), `replace_tests.rs`, plus `bin/nwdb-crashtest.rs` (a test tool, the child process
 of the engine's crash tests).
 
-## Layer 5 — query & serve
+## Layer 5: query & serve
 
-### `sql` (nwdb-sql) — 68 files, 26k lines, deps: core, engine, otlp, semconv; dev: wal
+### `sql` (nwdb-sql): deps: core, engine, otlp, semconv; dev: wal
 Ad-hoc SQL over the stored data, read-only. Three parts: a SQL core on
 **DataFusion 56** that sees storage only as tables returning Arrow batches; a
-catalog that makes PostgreSQL clients (psql, CloudBeaver, Grafana) work; and a
+catalog that makes common PostgreSQL clients work; and a
 **PostgreSQL wire front end** (`wire`) that serves the core over TCP. The `tables`
 module implements the six tables over the storage engine: `traces`, `spans`,
 `logs`, `metric_series`, `metric_points`, `annotations`. `attr()` resolves
 renamed semantic-convention names at query time.
 
-### `server` (nwdb-server) — 68 files, 26k lines, deps: sql, core, engine, store, otlp, otap, wal, semconv; dev: testkit
+### `server` (nwdb-server): deps: sql, core, engine, store, otlp, otap, wal, semconv; dev: testkit
 The main binary (`main.rs`). Runs the HTTP query API, the gRPC ingest listener,
 and the PostgreSQL wire listener. Sub-modules: `api/` (HTTP routes), `api_metrics.rs`
-(metrics routes), `config.rs` (flags + env), `door/` (ingest doors), `serve.rs`
+(metrics routes), `api/graph.rs` (graph and entities routes), `config.rs` (flags + env), `door/` (ingest doors), `serve.rs`
 (listener setup), `store.rs`, `limits.rs`, `api/body` (request body handling),
 `api/annotate.rs` (annotation write path). The API's Host check is always on:
 every request whose `Host` header is not allowed is refused with 421 (the one
-exception is `/healthz`). `--api-allowed-hosts` lists the names; localhost and
-loopback are always allowed.
+exception is `/healthz`). `localhost` and any IP address literal are always
+allowed; `--api-allowed-hosts` lists the other names.
 
-### `testkit` (nwdb-testkit) — 7 files, 391 lines, deps: core
+### `testkit` (nwdb-testkit): deps: core
 Test helpers: in-memory FS (`fs.rs`), roundtrip fixtures (`parts.rs`), proto
 builders (`proto.rs`), alloc (`alloc.rs`), mem (`mem.rs`), wait (`wait.rs`).

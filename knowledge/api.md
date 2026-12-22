@@ -1,44 +1,72 @@
-# nwdb API surface — HTTP, SQL, gRPC, OTAP
+# nwdb API surface: HTTP, SQL, gRPC, OTAP
 
 Three listeners, no auth, no TLS. All ports loopback by default (`127.0.0.1`).
 Config flags each read an env var (a flag wins): `--data-dir` (`NWDB_DATA_DIR`),
 `--otlp-grpc-addr` (`NWDB_OTLP_GRPC_ADDR`), `--api-addr` (`NWDB_API_ADDR`),
 `--pg-addr` (`NWDB_PG_ADDR`, empty turns it off; needs the `sql` feature, on by
-default). The API's Host check is always on: a request whose `Host` header is not
-allowed is refused with 421 (one exception: `/healthz`).
+default). `--graph-max-spans` (`NWDB_GRAPH_MAX_SPANS`) caps a graph query. The
+API's Host check is always on: `localhost`, any IP address literal and the names in
+`--api-allowed-hosts` are allowed; any other `Host` is refused with 421 (one
+exception: `/healthz`).
 
 ## HTTP query API (port 4320, `NWDB_API_ADDR`)
 
-Every response is JSON except `/healthz` and the protobuf form of a trace. Engine
-calls block and may read files, so each runs on the blocking pool; at most 64
-requests run at once (a `Semaphore`), the rest wait. A streamed response is cut
-into ~64 KiB chunks. Query params are percent-decoded; `+` is a space; an unknown
-param name is an error (a misspelt filter does not silently return everything).
+Responses are JSON, except `/healthz` and the protobuf form of a trace. Engine
+calls block and may read files, so each runs on the blocking pool. At most 64
+requests run at once and the rest wait (`/healthz` and `/api/v1/stats` do not
+wait). A streamed response is cut into chunks of about 64 KiB. Query parameters
+are percent-decoded and `+` is a space. On the query routes an unknown parameter
+name is an error, so a misspelt filter does not silently return everything.
+
+Time parameters (`from`, `to`) are Unix nanoseconds. `to` defaults to now and
+`from` to one hour before `to`. Search, and logs with `q`, cover flushed data only.
 
 | Route | What it does | Params |
 |-------|--------------|--------|
-| `GET /healthz` | liveness; answers for any Host, no HEAD | — |
-| `GET /api/v1/stats` | database state | — |
-| `GET /api/v1/traces` | list traces | `from`,`to`,`service`,`model`,`error`,`limit`,`annotation`,`annotation_source`,`annotation_min`,`annotation_max`,`annotation_label` |
-| `GET /api/v1/traces/{trace_id}` | one trace; protobuf via `ACCEPT: application/x-protobuf` | path `trace_id` |
-| `GET /api/v1/tokens` | token totals | `from`,`to`,`model`,`by`,`limit` |
-| `GET /api/v1/search` | full-text search of message text | `q`,`from`,`to`,`limit` |
-| `GET /api/v1/logs` | list / search logs | `from`,`to`,`severity_min`,`limit`, attr filters |
-| `GET /api/v1/metrics` | list metric names | — |
-| `GET /api/v1/metrics/series` | metric series | — |
-| `GET /api/v1/metrics/query` | last/min/max/avg/sum/count/increase/rate/quantile over time buckets, grouped by up to 3 attributes | `name`,`from`,`to`,`step`,`unit`,`kind`,`monotonic`,`temporality`,`operation`,`by`,`limit`, attr filters |
-| `GET /api/v1/metrics/exemplars` | exemplars (trace_id links via OTAP) | — |
-| `POST /api/v1/annotations` | write annotations; up to 1000 items per request | JSON body |
+| `GET /healthz` | liveness; answers for any Host, no HEAD | none |
+| `GET /api/v1/stats` | database state and counters | none |
+| `GET /api/v1/traces` | list traces (no cursor) | `from`, `to`, `service`, `model`, `error`, `limit`, `annotation`, `annotation_source`, `annotation_min`, `annotation_max`, `annotation_label` |
+| `GET /api/v1/traces/{trace_id}` | one trace; protobuf with `Accept: application/x-protobuf` | path `trace_id` |
+| `GET /api/v1/tokens` | token totals, one row per model | `from`, `to`, `operation` (filter), `limit` |
+| `GET /api/v1/graph` | entity graph of the traces that start in the range | `from`, `to`, `root`, `depth`, `direction`, `limit` |
+| `GET /api/v1/entities` | entities of that graph | `from`, `to`, `type`, `q`, `limit` |
+| `GET /api/v1/search` | full-text search of message text | `q`, `from`, `to`, `limit` |
+| `GET /api/v1/logs` | list or search logs, newest first | `from`, `to`, `q`, `service`, `severity_min`, `trace_id`, `before`, `limit` |
+| `GET /api/v1/metrics` | list metric names | `from`, `to`, `limit`, `after` |
+| `GET /api/v1/metrics/series` | series of one metric | stream selectors, `limit`, `after` |
+| `GET /api/v1/metrics/query` | one function over time buckets | stream selectors, `step`, `fn`, `q`, `by` |
+| `GET /api/v1/metrics/exemplars` | exemplars of one metric | stream selectors, `limit` |
+| `POST /api/v1/annotations` | write annotations, up to 1000 per request | JSON body |
 
-Defaults: `DEFAULT_LIMIT = 20`, `MAX_LIMIT = 1000`. Log pages are byte-bounded
-(`LOGS_PAGE_BYTES = 4 MiB`): a reply is at most that plus one record, then a
-cursor. Token routes: `TOKENS_DEFAULT_LIMIT = 1000`, `TOKENS_MAX_LIMIT = 10_000`.
+Stream selectors: `name` (required), `from`, `to`, `kind`, `unit`, `temporality`,
+`monotonic`, `semconv` (`on`, the default, or `off`), and `attr.<key>` filters.
+`fn` is one of `last`, `min`, `max`, `avg`, `sum`, `count`, `increase`, `rate`,
+`quantile`; `q` (0 to 1) goes only with `quantile`; `by` takes up to 3 keys,
+separated by commas. Logs have no attribute filters. The logs cursor `before` has
+the form `<time_ns>.<arrival>.<seq>`.
 
-The params catalog (every name the server reads): `after`, `annotation`,
-`annotation_label`, `annotation_max`, `annotation_min`, `annotation_source`,
-`before`, `by`, `error`, `from`, `kind`, `limit`, `model`, `monotonic`, `name`,
-`operation`, `q`, `semconv`, `service`, `severity_min`, `step`, `temporality`,
-`to`, `trace_id`, `unit`.
+Limits: traces, search and logs default to 20 and allow 1000. Metric routes with
+`limit` default to 100 and allow 1000. Tokens default to 1000 and allow 10,000.
+Graph and entities default to 1000 and allow 10,000. A log page is at most 4 MiB
+of values plus one record, then a cursor.
+
+### Entity graph
+
+`root` is an entity id (32 hex digits). `depth` (1 to 4, default 2) and
+`direction` (`out`, `in`, `both`) need `root`. `type` filters by entity type and
+`q` by a substring of the name. The graph is derived on read. One graph or
+entities query runs at a time: a second gets 503 with `Retry-After: 1`. A query
+has a 30 s deadline. It walks at most `--graph-max-spans` spans
+(`NWDB_GRAPH_MAX_SPANS`, default 20,000,000); a larger range is shortened from
+its start and the answer says so. `/api/v1/stats` adds `graph_queries`,
+`graph_refused_busy`, `graph_cut_by_cap`, `graph_stopped_by_deadline`,
+`graph_stopped_client_gone` and `graph_spans_walked`.
+
+The parameter names the server reads: `after`, `annotation`, `annotation_label`,
+`annotation_max`, `annotation_min`, `annotation_source`, `attr.<key>`, `before`,
+`by`, `depth`, `direction`, `error`, `fn`, `from`, `kind`, `limit`, `model`,
+`monotonic`, `name`, `operation`, `q`, `root`, `semconv`, `service`,
+`severity_min`, `step`, `temporality`, `to`, `trace_id`, `type`, `unit`.
 
 ## PostgreSQL wire protocol (port 4322, `NWDB_PG_ADDR`)
 

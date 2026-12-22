@@ -1,10 +1,10 @@
-# nwdb knowledge graph — entry point
+# nwdb knowledge graph: entry point
 
-A condensed, re-readable map of the **nightswatchDB** codebase (github.com/eKuG/nightswatchDB),
-built so future sessions answer questions without re-reading the repo. Read this file first,
-then the detail file for whatever you need.
+These are notes on the **NightsWatchDB** database (github.com/eKuG/NightsWatchDB), written
+against the tag `checkpoint-14` (commit `1a96f97`). The database's own docs win when they
+differ from these notes. Read this file first, then the detail file you need.
 
-## What nightswatchDB is
+## What NightsWatchDB is
 
 A self-hosted, single-process database for OpenTelemetry **traces, logs and metrics**, written in
 Rust, tuned for LLM/agent traces. Its core bet: agent traces are 92–97% repeated text (every model
@@ -20,13 +20,14 @@ message once** and lets spans reference it. Analytical, append-only, immutable p
 | 4322 | PostgreSQL wire protocol | **query** (read-only SQL) |
 
 No authentication or TLS on any listener. No PromQL (metrics are queried through SQL/HTTP).
+The HTTP API also serves an entity graph derived at read time (`/api/v1/graph`, `/api/v1/entities`).
 
 ## Detail files
 
-- **`crates.md`** — the 14 crates: purpose, key types, dependencies, file counts.
-- **`api.md`** — every HTTP route + query param, every SQL table + column, the gRPC/OTAP doors.
-- **`formats.md`** — the on-disk formats: WAL, segment/part, manifest, payload/piece store, text index.
-- **`graph.json`** — the same knowledge as machine-readable nodes + edges (crates, endpoints, tables,
+- **`crates.md`**: the 14 crates (purpose, key types, dependencies).
+- **`api.md`**: every HTTP route + query param, every SQL table + column, the gRPC/OTAP doors.
+- **`formats.md`**: the on-disk formats: WAL, segment/part, manifest, payload/piece store, text index.
+- **`graph.json`**: the same knowledge as machine-readable nodes + edges (crates, endpoints, tables,
   formats) for programmatic lookup.
 
 ## The data path (write)

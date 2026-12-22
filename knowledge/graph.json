@@ -1,10 +1,11 @@
 {
  "_meta": {
-  "project": "nightswatchDB",
-  "repo": "github.com/eKuG/nightswatchDB",
+  "project": "NightsWatchDB",
+  "repo": "github.com/eKuG/NightsWatchDB",
   "note": "Machine-readable knowledge graph. Read knowledge/INDEX.md first.",
-  "generated": "2026-12-20",
-  "source": "static analysis of crates/*/Cargo.toml, src, READMEs"
+  "generated": "2026-12-22",
+  "source": "static analysis of crates/*/Cargo.toml, src, READMEs",
+  "checkpoint": "checkpoint-14 (commit 1a96f97)"
  },
  "listeners": [
   {
@@ -27,9 +28,7 @@
   "core": {
    "role": "Layer 0 shared types: TraceId, SpanId, Error, time windows, BatchLimits, span/log/metric tables, TraceSummary, PartMeta, PayloadTotals, PartKind",
    "deps": [],
-   "dev_deps": [],
-   "files": 21,
-   "lines": 6807
+   "dev_deps": []
   },
   "wal": {
    "role": "Write-ahead log with group commit; ack only after fsync",
@@ -38,18 +37,14 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 7,
-   "lines": 3059
+   ]
   },
   "manifest": {
    "role": "Numbered JSON list of live parts; the one mutable metadata; create-if-absent",
    "deps": [
     "core"
    ],
-   "dev_deps": [],
-   "files": 10,
-   "lines": 2330
+   "dev_deps": []
   },
   "payload": {
    "role": "Large-text piece store: each distinct message stored once; rope + pieces.blk/pieces.idx",
@@ -58,9 +53,7 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 10,
-   "lines": 3636
+   ]
   },
   "textindex": {
    "role": "Inverted index over distinct message pieces; phrase checked once per part",
@@ -69,9 +62,7 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 29,
-   "lines": 7507
+   ]
   },
   "segment": {
    "role": "Immutable parts: a trace's spans stored adjacently, trace index, per-trace summary; writer+reader",
@@ -82,9 +73,7 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 85,
-   "lines": 32128
+   ]
   },
   "store": {
    "role": "Local disk / object-store abstraction (buckets, cache, counted)",
@@ -96,12 +85,10 @@
     "segment",
     "payload",
     "textindex"
-   ],
-   "files": 15,
-   "lines": 3419
+   ]
   },
   "otlp": {
-   "role": "OTLP receiver/decoder/splitter; translates Arrow batches to OTLP",
+   "role": "OTLP receiver/decoder/splitter; translates Arrow batches to OTLP; graph module derives the entity graph",
    "deps": [
     "core",
     "payload",
@@ -110,9 +97,7 @@
    "dev_deps": [
     "segment",
     "testkit"
-   ],
-   "files": 33,
-   "lines": 13338
+   ]
   },
   "otap": {
    "role": "OTel-Arrow (OTAP) wire decode: BatchArrowRecords -> OTLP export requests; no async runtime",
@@ -120,19 +105,15 @@
    "dev_deps": [
     "core",
     "otlp"
-   ],
-   "files": 15,
-   "lines": 9605
+   ]
   },
   "semconv": {
    "role": "Semantic-convention rename tables (attr keys + metric names); two-way or one-way; no deps",
    "deps": [],
-   "dev_deps": [],
-   "files": 4,
-   "lines": 1203
+   "dev_deps": []
   },
   "engine": {
-   "role": "Storage engine: WAL + memory buffer + immutable parts + manifest; ingest, get_trace, list_traces, search, aggregates, flush, compaction, rollback, recovery, semantic-convention resolution in Arrow type space",
+   "role": "Storage engine: WAL + memory buffer + immutable parts + manifest; ingest, get_trace, list_traces, search, aggregates, flush, compaction, rollback, recovery, semantic-convention resolution in Arrow type space; walk of whole traces in a time range",
    "deps": [
     "core",
     "wal",
@@ -143,9 +124,7 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 106,
-   "lines": 55077
+   ]
   },
   "sql": {
    "role": "SQL engine on DataFusion 56: catalog + six tables over the engine; PostgreSQL wire front end",
@@ -157,12 +136,10 @@
    ],
    "dev_deps": [
     "wal"
-   ],
-   "files": 68,
-   "lines": 25911
+   ]
   },
   "server": {
-   "role": "Main binary: HTTP API + gRPC ingest + PostgreSQL wire; request routing; Host allowlist; metrics, traces, logs, token totals, exemplars",
+   "role": "Main binary: HTTP API + gRPC ingest + PostgreSQL wire; request routing; Host allowlist; metrics, traces, logs, token totals, exemplars, entity graph routes",
    "deps": [
     "sql",
     "core",
@@ -175,32 +152,30 @@
    ],
    "dev_deps": [
     "testkit"
-   ],
-   "files": 68,
-   "lines": 25789
+   ]
   },
   "testkit": {
    "role": "Test helpers: in-memory FS, roundtrip fixtures, char-str test support",
    "deps": [
     "core"
    ],
-   "dev_deps": [],
-   "files": 7,
-   "lines": 391
+   "dev_deps": []
   }
  },
  "endpoints": {
   "GET  /healthz": "liveness; answers for any Host (no HEAD)",
-  "GET  /api/v1/stats": "database state",
-  "GET  /api/v1/traces": "list traces; params: from,to,service,model,error,limit,annotation,annotation_source,annotation_min,annotation_max,annotation_label",
-  "GET  /api/v1/traces/{id}": "single trace; protobuf via ACCEPT: application/x-protobuf",
-  "GET  /api/v1/tokens": "token totals; params: from,to,model,by,limit",
-  "GET  /api/v1/search": "full-text search; params: q,from,to,limit",
-  "GET  /api/v1/logs": "list logs; params: from,to,severity_min,limit,etc.",
-  "GET  /api/v1/metrics": "list metric names",
-  "GET  /api/v1/metrics/series": "metric series",
-  "GET  /api/v1/metrics/query": "query (last/min/max/avg/sum/count/increase/rate/quantile) over time buckets; grouped by up to 3 attrs",
-  "GET  /api/v1/metrics/exemplars": "exemplars (trace_id links via OTAP)",
+  "GET  /api/v1/stats": "database state and counters (includes graph_*)",
+  "GET  /api/v1/traces": "list traces, no cursor; params: from,to,service,model,error,limit,annotation,annotation_source,annotation_min,annotation_max,annotation_label",
+  "GET  /api/v1/traces/{trace_id}": "single trace; protobuf via Accept: application/x-protobuf",
+  "GET  /api/v1/tokens": "token totals per model; params: from,to,operation,limit",
+  "GET  /api/v1/graph": "entity graph derived on read; params: from,to,root,depth,direction,limit; one graph or entities query at a time (503, Retry-After: 1), 30 s deadline, --graph-max-spans (default 20000000)",
+  "GET  /api/v1/entities": "entities of the graph; params: from,to,type,q,limit; same gate, deadline and span cap as the graph",
+  "GET  /api/v1/search": "full-text search of flushed data; params: q,from,to,limit",
+  "GET  /api/v1/logs": "list or search logs (q covers flushed data); params: from,to,q,service,severity_min,trace_id,before,limit",
+  "GET  /api/v1/metrics": "list metric names; params: from,to,limit,after",
+  "GET  /api/v1/metrics/series": "series of a metric; params: from,to,name,kind,unit,temporality,monotonic,semconv,attr.<key>,limit,after",
+  "GET  /api/v1/metrics/query": "last/min/max/avg/sum/count/increase/rate/quantile over time buckets; params: from,to,name,kind,unit,temporality,monotonic,semconv,attr.<key>,step,fn,q,by (up to 3 keys)",
+  "GET  /api/v1/metrics/exemplars": "exemplars of a metric; params: from,to,name,kind,unit,temporality,monotonic,semconv,attr.<key>,limit",
   "POST /api/v1/annotations": "write annotations (up to 1000 items per request)"
  },
  "sql_tables": {
@@ -350,9 +325,13 @@
   "annotation_max",
   "annotation_min",
   "annotation_source",
+  "attr.<key>",
   "before",
   "by",
+  "depth",
+  "direction",
   "error",
+  "fn",
   "from",
   "kind",
   "limit",
@@ -361,6 +340,7 @@
   "name",
   "operation",
   "q",
+  "root",
   "semconv",
   "service",
   "severity_min",
@@ -368,6 +348,7 @@
   "temporality",
   "to",
   "trace_id",
+  "type",
   "unit"
  ],
  "edges": [
@@ -560,11 +541,7 @@
    "from": "testkit",
    "to": "core",
    "kind": "depends_on"
-  },
-  {
-   "from": "otap",
-   "to": "otlp",
-   "kind": "depends_on (dev/test)"
   }
- ]
+ ],
+ "time_params": "Unix nanoseconds; to defaults to now, from to one hour before to"
 }

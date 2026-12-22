@@ -78,10 +78,12 @@ mutable metadata in the database.
 
 ## Object-store backend (`store`)
 
-With `--object-store` the manifest and the parts live in a bucket (S3/Azure/GCS via
-HTTPS; needs the system's root certificates). Local disk is the default. A local
-cache holds the most bytes of parts (`--store-cache-bytes`). Suffix ranges ("the
-last N bytes") are never sent: the Azurite emulator answers them wrongly, and the
+With `--object-store` the manifest and the parts live in a bucket (`s3://`, `az://`,
+`gs://`, `file://` or `memory://`; HTTPS needs the system's root certificates). Local
+disk is the default. In bucket mode `--local-bytes` is the most bytes of parts kept on
+the local disk (default 20 GiB), and `--store-cache-bytes` is the memory for blocks read
+from the bucket (default 256 MiB). Suffix ranges ("the
+last N bytes") are never sent: a storage emulator answers them wrongly, and the
 database knows every size. An error whose causes include an I/O error of kind
 end-of-file or not-found is `Other`: the object is not known to be missing. A
 range that is not fully inside the object is an error, not a short answer.

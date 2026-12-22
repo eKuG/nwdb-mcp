@@ -14,7 +14,7 @@ from any MCP client.
 
 Agent traces contain repeated prompts, tool definitions and conversation
 history. Sending entire traces to a model can consume a large part of its
-context window before it has examined the first failure.
+context window before it reaches the first failure.
 
 nwdb-mcp puts a query layer between an MCP client and NightsWatchDB:
 
@@ -55,7 +55,7 @@ their OpenTelemetry data directly to the database.
 
 ## Getting started
 
-Python 3.12 is used for development and the container image. Install the server
+Python 3.11 or newer is required; the container image uses 3.12. Install the server
 from this checkout with [uv](https://docs.astral.sh/uv/):
 
 ```bash
@@ -106,12 +106,12 @@ while using the tools.
 | `nwdb_search` | Search stored message text |
 | `nwdb_logs` | List or search logs, with severity, trace ID and backward pagination filters |
 | `nwdb_metrics` | Query metric buckets and group or filter by attributes |
-| `nwdb_tokens` | Aggregate input and output token usage, optionally filtered by operation |
+| `nwdb_tokens` | Input and output token totals per model, optionally filtered by operation |
 | `nwdb_sql` | Run a single read-only SQL statement |
 | `nwdb_annotate` | Write a score or comment on a trace or span |
 
-Time filters and metric steps are integer Unix nanoseconds. Quantile queries
-take a `q` between 0 and 1.
+Time filters are integer Unix nanoseconds. A metric `step` is an integer number
+of nanoseconds. Quantile queries take a `q` between 0 and 1.
 
 ### Example tool calls
 
@@ -151,20 +151,19 @@ LIMIT 20;
 
 The estimate uses the length of serialized JSON at roughly four characters
 per token. Actual token counts depend on the model. Large responses can omit
-content or request a narrower query. The SQL path limits SELECT and WITH
-result sets to 1,000 rows before response-budget trimming.
+content or request a narrower query. `nwdb_sql` returns at most 1,000 rows,
+before response-budget trimming. For SELECT and WITH the limit is applied in
+the database.
 
 ## Run the Docker stack
 
 The database checkout is a separate dependency. The compose file builds it
-from the `nightswatchdb/` directory. The following checkout matches the
-database version used during development; the included patch installs curl
-for its health check.
+from the `nightswatchdb/` directory and uses the database's image unchanged.
+The commit below is the tag `checkpoint-14`.
 
 ```bash
 git clone https://github.com/eKuG/NightsWatchDB.git nightswatchdb
 git -C nightswatchdb checkout 1a96f97ed32a0fee8746c6c00a13431b353a5c53
-git -C nightswatchdb apply ../scripts/nwdb-healthcheck.patch
 docker compose build
 docker compose up -d nightswatchdb
 docker compose run --rm mcp-test
@@ -176,6 +175,11 @@ All published database ports bind to localhost.
 
 Stop the stack with `docker compose down`.
 
+## Compatibility
+
+Checked against NightsWatchDB `checkpoint-14`. The entity graph routes of that
+checkpoint (`/api/v1/graph`, `/api/v1/entities`) are not exposed as tools yet.
+
 ## Tests
 
 ```bash
@@ -186,6 +190,9 @@ Unit tests cover digest rendering and pagination, response budgets, HTTP
 contracts, SQL statement wrapping and MCP tool dispatch. Integration tests
 use a running NightsWatchDB instance and skip when it is unavailable.
 
+CI runs the unit tests and the Docker smoke test on every push and pull request
+([workflow](.github/workflows/ci.yml)).
+
 ## Repository layout
 
 | Path | What it is |
@@ -193,11 +200,11 @@ use a running NightsWatchDB instance and skip when it is unavailable.
 | `src/nwdb_mcp/` | MCP tools, HTTP client, SQL client, digest renderer and API contracts |
 | `tests/` | Unit and live integration tests |
 | `scripts/` | Synthetic trace ingestion and Docker smoke test |
-| `knowledge/` | Notes on the upstream database's APIs, crates and storage formats |
-| `DESIGN.md` | Initial design and reasoning |
+| `knowledge/` | Notes on the database's APIs, crates and storage formats |
+| `DESIGN.md` | Design and reasoning |
 | `Dockerfile` | MCP server image |
 | `docker-compose.yml` | Local database and smoke-test stack |
 
 ## License
 
-[MIT](LICENSE).
+[Apache-2.0](LICENSE), the same license as NightsWatchDB.

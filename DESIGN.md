@@ -1,123 +1,95 @@
-# nwdb-mcp — design
+# nwdb-mcp: design
 
 An MCP server that puts an agent-facing observability layer on top of a running
-nightswatchDB instance. The storage engine (the hard 90%) is already built; this
-project adds only the conversation layer.
+NightsWatchDB instance. The database does storage and queries. This project adds
+only the conversation layer.
 
 ## Goal
 
-Let any MCP-speaking agent (Claude, etc.) answer "what's wrong with this system?"
-directly against a running nwdb instance — with **token budgets enforced
-server-side**, because the naive version blows up the agent's context on a single
-trace (spans are tens of KB, traces are megabytes, and 92–97% of the text is
-repeated context).
+Let an MCP client answer "what is wrong with this system?" against a running
+NightsWatchDB, with **token budgets enforced by the server**. A naive wrapper
+fills an agent's context with a single trace: spans are tens of KB, traces are
+megabytes, and most of the text is repeated.
 
 ## Non-goals
 
 - Not a dashboard.
 - Not a second storage engine.
 - Not multi-node.
-- No alerting / watcher daemon (deferred — see "Future work").
+- Not an alerting daemon.
 
-We wrap the data plane; we don't touch it.
+The server wraps the database. It does not change it.
 
 ## Target deployment
 
-**Personal run.** A single user, localhost, stdio transport. No auth, no TLS
-(nwdb has neither; the MCP server inherits that). The server binds loopback.
+**Personal run.** One person, localhost, stdio transport. The database has no
+authentication or TLS, and this server adds none.
 
 ## Architecture
 
 ```
-Agent (Claude / any MCP client)
-        │  stdio (default) or HTTP
-        ▼
-   nwdb-mcp  (Python, ~600–900 LOC)
-        │
-        ├──► HTTP API   127.0.0.1:4320   (typed tools: traces, logs, metrics, tokens, search, annotations)
-        └──► PG wire    127.0.0.1:4322   (read-only SQL escape hatch; tables: traces, spans, logs,
-                                            metric_points, metric_series, annotations + attr())
+MCP client
+        |  stdio
+        v
+   nwdb-mcp  (Python)
+        |
+        |--> HTTP API   127.0.0.1:4320   typed tools: status, traces, search, logs,
+        |                                metrics, tokens, annotations
+        '--> PG wire    127.0.0.1:4322   read-only SQL: traces, spans, logs,
+                                         metric_points, metric_series, annotations, attr()
 ```
 
-Two-tier data plane, deliberately:
+Two tiers on purpose:
 
-- **Tier 1 — typed tools** over the HTTP API for the 90% cases (list, open,
-  search, aggregate).
-- **Tier 2 — `nwdb_sql`** passthrough over the PG wire for anything the typed
-  tools don't cover. The escape hatch that makes the typed tools optional over time.
+- **Typed tools** over the HTTP API for the common cases (list, open, search,
+  aggregate).
+- **`nwdb_sql`** over the PostgreSQL wire for what the typed tools do not cover.
 
-We do **not** add ingest tools: ingestion is "point your OTLP exporter at :4317",
-a client-side config, not a server feature.
+There are no ingest tools. Ingest is an OTLP exporter pointed at `:4317`, which
+is client configuration.
 
-## Tool surface (v1)
+## Tool surface
 
 | Tool | Backing endpoint | Notes |
 |------|------------------|-------|
-| `nwdb_status` | `GET /healthz`, `GET /api/v1/stats` | liveness + part/record counts |
-| `nwdb_list_traces` | `GET /api/v1/traces` | filters: time range, service, model, error, annotation; `limit` + cursor |
-| `nwdb_get_trace` | `GET /api/v1/traces/{id}` | **two modes** (see below) |
-| `nwdb_search` | `GET /api/v1/search` | full-text over message text (the distinct-message index) |
-| `nwdb_logs` | `GET /api/v1/logs` | byte-bounded pages + cursor, mirroring the server's `LOGS_PAGE_BYTES` contract |
-| `nwdb_metrics` | `GET /api/v1/metrics/*` | last/min/max/avg/sum/count/increase/rate/quantile, grouped by ≤3 attributes, + exemplars |
-| `nwdb_tokens` | `GET /api/v1/tokens` | the "what did this cost" question — token totals, first-class |
-| `nwdb_sql` | PG wire `:4322` | read-only; `attr()` resolves renamed semconv names |
-| `nwdb_annotate` | `POST /api/v1/annotations` | write-back: scores/comments on traces (humans and agents both) |
+| `nwdb_status` | `GET /healthz`, `GET /api/v1/stats` | liveness and database counters |
+| `nwdb_list_traces` | `GET /api/v1/traces` | time range, service, model, error, `limit`; no cursor |
+| `nwdb_get_trace` | `GET /api/v1/traces/{id}` | digest or full mode (below) |
+| `nwdb_search` | `GET /api/v1/search` | full-text search of message text in flushed data |
+| `nwdb_logs` | `GET /api/v1/logs` | text, time, severity, trace ID; pages backward with `before` |
+| `nwdb_metrics` | `GET /api/v1/metrics/query` | one function over time buckets; group by up to 3 attributes, filter by attribute |
+| `nwdb_tokens` | `GET /api/v1/tokens` | input and output totals per model; `operation` is a filter |
+| `nwdb_sql` | PG wire `:4322` | one read-only statement; at most 1,000 rows |
+| `nwdb_annotate` | `POST /api/v1/annotations` | score or comment on a trace or span |
 
 ## The core design problem: context economy
 
-This is where the project lives or dies, and it's where nwdb's design helps:
+1. **`nwdb_get_trace` has two modes.**
+   - `mode=digest` (default): a header per span (service, operation, duration,
+     status, token counts) and its conversation. A conversation equal to an
+     earlier one becomes a reference to that span. An input that extends the
+     earlier input shows only the new part.
+   - `mode=full`: raw spans, on request.
+2. **Responses are budgeted.** `NWDB_MCP_MAX_TOKENS` caps the estimated size of
+   list, search, log, metric, token, SQL and trace results. A caller of
+   `nwdb_get_trace` can ask for less, not more. Trimmed results say so.
+3. **Follow-up calls beat large responses.** `nwdb_get_trace` pages spans with
+   `offset`. With `span_index` and `conversation_offset` it returns one span's
+   conversation in chunks.
 
-1. **`get_trace` has two modes.**
-   - `mode=digest` (default): per-span header (service, operation, duration,
-     status, token counts) + **distinct message bodies only**. Since nwdb already
-     stores each distinct message once, the server can return span *N*'s body and
-     render span *N+3* as "97% identical to span N (system prompt + tool defs)" —
-     a reference, not megabytes.
-   - `mode=full`: raw JSON, only when the agent explicitly asks, with a hard
-     `max_tokens` and offset-based paging.
-2. **Every response is budgeted.** Reuse nwdb's own contract: pages are
-   byte-bounded and return a cursor when truncated. The MCP layer caps each tool
-   result (e.g. 8–16k tokens) and tells the agent how to page.
-3. **Follow-up tools beat fat responses.** `nwdb_get_span_body(trace_id, span_idx,
-   offset, length)` — the agent drills in only where the digest pointed it.
-
-## Milestones
-
-- **M0 — Local sandbox (½ day).** Build/run nwdb (`cargo build` or the repo's
-  Dockerfile), `--data-dir ./nwdb-data`, generate synthetic agent traces with
-  `bench/tracegen`, verify via SQL and `/api/v1/traces`.
-- **M1 — Read-only typed tools (1–2 days).** Python + the `mcp` SDK, stdio
-  transport, config via env (`NWDB_API_ADDR`, `NWDB_PG_ADDR`). Ship `status /
-  list_traces / get_trace / search / logs / metrics / tokens`.
-- **M2 — Digest mode + SQL escape hatch (1 day).** The digest renderer (dedup is
-  free here because the store already did the dedup), plus `nwdb_sql`.
-- **M3 — Write path (½ day).** `nwdb_annotate` over `POST /api/v1/annotations`.
-- **M4 — Prompts & packaging (½ day + ongoing).** MCP prompts:
-  `explain_what_happened(trace_id)`, `compare_traces(a, b)`,
-  `find_error_burst(service, time_range)`. Dockerfile for the server. Version-pin
-  nwdb in the image.
-
-## Risks & mitigations
+## Risks and mitigations
 
 | Risk | Mitigation |
 |------|------------|
-| **No auth/TLS on any nwdb listener** | Bind everything to localhost; if it leaves the laptop, put it behind a gateway with API keys |
-| **Early-stage software, solo maintainer** | Pin the nwdb version; treat schema/API changes as breaking; keep the SQL escape hatch so tool changes don't strand the agent |
-| **Context blowup on big traces** | Digest-by-default + server-enforced token budgets |
-| **Object-store backend unproven** (only the Azure emulator has been run) | M0–M3 assume local disk only |
+| No authentication or TLS on any database listener | Keep everything on localhost. Put a gateway with authentication in front before it leaves the machine. |
+| The database is early-stage software | Pin its commit. Treat API and table changes as breaking. SQL covers gaps in the typed tools. |
+| Context blowup on large traces | Digest by default and server-enforced budgets. |
+| Object-store mode is less proven than local disk | The compose stack and tests use local disk only. |
 
-## Future work (deferred)
+## Not built
 
-- **`nwdb-alertd`** — an always-on watcher that polls metrics on a timer, evaluates
-  threshold rules ("CPU > 90% for 5 minutes"), and pushes to Slack/email/webhook.
-  Detection (proactive, cheap, deterministic) is the daemon's job; diagnosis
-  (reactive, expensive, smart) is the agent's. The user deferred this for now.
-
-## Open questions
-
-1. **Who runs it?** Personal/local sandbox (simplest — stdio + localhost). A shared
-   team instance needs the gateway story first.
-2. **Python vs TypeScript?** Python (the `mcp` SDK is the most mature here).
-3. **Fork vs. wrapper?** Stay a wrapper. If nwdb grows a native MCP endpoint later,
-   migrate; forking the DB to add one is a much bigger bet. (The user noted a fork
-   is "fine for right now" since the core APIs aren't going to change.)
+- HTTP transport.
+- MCP prompts.
+- Tools for the entity graph.
+- A tool that lists metric names.
+- An alerting daemon.
