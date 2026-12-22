@@ -25,7 +25,11 @@ def _load_script():
 def test_ingest_script_imports():
     """The ingest script imports without error (main() is never called)."""
     pytest.importorskip(
-        "opentelemetry",
+        "opentelemetry.sdk",
+        reason="opentelemetry packages require: pip install -e '.[ingest]'",
+    )
+    pytest.importorskip(
+        "opentelemetry.exporter.otlp.proto.grpc.trace_exporter",
         reason="opentelemetry packages require: pip install -e '.[ingest]'",
     )
     module = _load_script()
