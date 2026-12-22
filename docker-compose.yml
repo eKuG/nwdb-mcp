@@ -1,0 +1,49 @@
+# Runs the MCP server against a nightswatchDB instance, so the whole observability
+# stack can be exercised end to end (the reviewer's recommendation).
+#
+#   docker compose build          # needs ./nightswatchdb (a checkout of the repo)
+#   docker compose up -d nightswatchdb
+#   docker compose run --rm mcp-test   # full MCP round-trip against the live DB
+#
+# The MCP server speaks stdio, so it is normally launched by an MCP client
+# (Claude Desktop, etc.) rather than run as a long-lived service. The mcp-test
+# service stands in for such a client: it spawns the server over stdio and calls
+# its tools against the live instance.
+services:
+  nightswatchdb:
+    # The database the MCP server talks to. Build it from the nightswatchDB
+    # repo (clone it into ./nightswatchdb), or replace with a prebuilt image.
+    image: nightswatchdb:local
+    build:
+      context: ./nightswatchdb
+      dockerfile: Dockerfile
+    environment:
+      # The API's Host check is always on. The MCP server reaches the DB by the
+      # compose service name; that name must be allowed or every request is a
+      # 421. (localhost and bare IPs are always allowed without this.)
+      NWDB_API_ALLOWED_HOSTS: "nightswatchdb"
+    ports:
+      # Bound to loopback only: nwdb has no auth or TLS, so publishing on all
+      # interfaces would expose the whole database to the local network.
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4320:4320"   # HTTP query API
+      - "127.0.0.1:4322:4322"   # PostgreSQL wire (read-only SQL)
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4320/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  mcp-test:
+    # Stands in for an MCP client: spawns the server over stdio inside this
+    # container and drives a full round-trip (see scripts/e2e_check.py).
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      NWDB_API_ADDR: "nightswatchdb:4320"
+      NWDB_PG_ADDR: "nightswatchdb:4322"
+    depends_on:
+      nightswatchdb:
+        condition: service_healthy
+    command: ["python", "scripts/e2e_check.py"]

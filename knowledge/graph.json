@@ -1,0 +1,570 @@
+{
+ "_meta": {
+  "project": "nightswatchDB",
+  "repo": "github.com/eKuG/nightswatchDB",
+  "note": "Machine-readable knowledge graph. Read knowledge/INDEX.md first.",
+  "generated": "2026-12-20",
+  "source": "static analysis of crates/*/Cargo.toml, src, READMEs"
+ },
+ "listeners": [
+  {
+   "port": 4317,
+   "protocol": "OTLP gRPC + OTel-Arrow (OTAP)",
+   "direction": "ingest"
+  },
+  {
+   "port": 4320,
+   "protocol": "HTTP/JSON query API",
+   "direction": "query"
+  },
+  {
+   "port": 4322,
+   "protocol": "PostgreSQL wire protocol",
+   "direction": "query (read-only SQL)"
+  }
+ ],
+ "crates": {
+  "core": {
+   "role": "Layer 0 shared types: TraceId, SpanId, Error, time windows, BatchLimits, span/log/metric tables, TraceSummary, PartMeta, PayloadTotals, PartKind",
+   "deps": [],
+   "dev_deps": [],
+   "files": 21,
+   "lines": 6807
+  },
+  "wal": {
+   "role": "Write-ahead log with group commit; ack only after fsync",
+   "deps": [
+    "core"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 7,
+   "lines": 3059
+  },
+  "manifest": {
+   "role": "Numbered JSON list of live parts; the one mutable metadata; create-if-absent",
+   "deps": [
+    "core"
+   ],
+   "dev_deps": [],
+   "files": 10,
+   "lines": 2330
+  },
+  "payload": {
+   "role": "Large-text piece store: each distinct message stored once; rope + pieces.blk/pieces.idx",
+   "deps": [
+    "core"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 10,
+   "lines": 3636
+  },
+  "textindex": {
+   "role": "Inverted index over distinct message pieces; phrase checked once per part",
+   "deps": [
+    "core"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 29,
+   "lines": 7507
+  },
+  "segment": {
+   "role": "Immutable parts: a trace's spans stored adjacently, trace index, per-trace summary; writer+reader",
+   "deps": [
+    "core",
+    "payload",
+    "textindex"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 85,
+   "lines": 32128
+  },
+  "store": {
+   "role": "Local disk / object-store abstraction (buckets, cache, counted)",
+   "deps": [
+    "core",
+    "manifest"
+   ],
+   "dev_deps": [
+    "segment",
+    "payload",
+    "textindex"
+   ],
+   "files": 15,
+   "lines": 3419
+  },
+  "otlp": {
+   "role": "OTLP receiver/decoder/splitter; translates Arrow batches to OTLP",
+   "deps": [
+    "core",
+    "payload",
+    "semconv"
+   ],
+   "dev_deps": [
+    "segment",
+    "testkit"
+   ],
+   "files": 33,
+   "lines": 13338
+  },
+  "otap": {
+   "role": "OTel-Arrow (OTAP) wire decode: BatchArrowRecords -> OTLP export requests; no async runtime",
+   "deps": [],
+   "dev_deps": [
+    "core",
+    "otlp"
+   ],
+   "files": 15,
+   "lines": 9605
+  },
+  "semconv": {
+   "role": "Semantic-convention rename tables (attr keys + metric names); two-way or one-way; no deps",
+   "deps": [],
+   "dev_deps": [],
+   "files": 4,
+   "lines": 1203
+  },
+  "engine": {
+   "role": "Storage engine: WAL + memory buffer + immutable parts + manifest; ingest, get_trace, list_traces, search, aggregates, flush, compaction, rollback, recovery, semantic-convention resolution in Arrow type space",
+   "deps": [
+    "core",
+    "wal",
+    "segment",
+    "textindex",
+    "manifest",
+    "store"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 106,
+   "lines": 55077
+  },
+  "sql": {
+   "role": "SQL engine on DataFusion 56: catalog + six tables over the engine; PostgreSQL wire front end",
+   "deps": [
+    "core",
+    "engine",
+    "otlp",
+    "semconv"
+   ],
+   "dev_deps": [
+    "wal"
+   ],
+   "files": 68,
+   "lines": 25911
+  },
+  "server": {
+   "role": "Main binary: HTTP API + gRPC ingest + PostgreSQL wire; request routing; Host allowlist; metrics, traces, logs, token totals, exemplars",
+   "deps": [
+    "sql",
+    "core",
+    "engine",
+    "store",
+    "otlp",
+    "otap",
+    "wal",
+    "semconv"
+   ],
+   "dev_deps": [
+    "testkit"
+   ],
+   "files": 68,
+   "lines": 25789
+  },
+  "testkit": {
+   "role": "Test helpers: in-memory FS, roundtrip fixtures, char-str test support",
+   "deps": [
+    "core"
+   ],
+   "dev_deps": [],
+   "files": 7,
+   "lines": 391
+  }
+ },
+ "endpoints": {
+  "GET  /healthz": "liveness; answers for any Host (no HEAD)",
+  "GET  /api/v1/stats": "database state",
+  "GET  /api/v1/traces": "list traces; params: from,to,service,model,error,limit,annotation,annotation_source,annotation_min,annotation_max,annotation_label",
+  "GET  /api/v1/traces/{id}": "single trace; protobuf via ACCEPT: application/x-protobuf",
+  "GET  /api/v1/tokens": "token totals; params: from,to,model,by,limit",
+  "GET  /api/v1/search": "full-text search; params: q,from,to,limit",
+  "GET  /api/v1/logs": "list logs; params: from,to,severity_min,limit,etc.",
+  "GET  /api/v1/metrics": "list metric names",
+  "GET  /api/v1/metrics/series": "metric series",
+  "GET  /api/v1/metrics/query": "query (last/min/max/avg/sum/count/increase/rate/quantile) over time buckets; grouped by up to 3 attrs",
+  "GET  /api/v1/metrics/exemplars": "exemplars (trace_id links via OTAP)",
+  "POST /api/v1/annotations": "write annotations (up to 1000 items per request)"
+ },
+ "sql_tables": {
+  "traces": [
+   "trace_id",
+   "start_ns",
+   "start_time",
+   "end_ns",
+   "end_time",
+   "root_service",
+   "root_name",
+   "span_count",
+   "error",
+   "input_tokens",
+   "output_tokens",
+   "models",
+   "session_id",
+   "user_id"
+  ],
+  "spans": [
+   "trace_id",
+   "span_id",
+   "parent_span_id",
+   "start_ns",
+   "start_time",
+   "end_ns",
+   "end_time",
+   "name",
+   "kind",
+   "status_code",
+   "status_message",
+   "trace_state",
+   "flags",
+   "service_name",
+   "scope_name",
+   "scope_version",
+   "resource_schema_url",
+   "scope_schema_url",
+   "operation",
+   "provider",
+   "request_model",
+   "response_model",
+   "input_tokens",
+   "output_tokens",
+   "conversation_id",
+   "session_id",
+   "user_id",
+   "agent_name",
+   "tool_name",
+   "error_type",
+   "resource",
+   "scope",
+   "attrs",
+   "events",
+   "links",
+   "dropped_attributes_count",
+   "dropped_events_count",
+   "dropped_links_count",
+   "arrival"
+  ],
+  "logs": [
+   "trace_id",
+   "span_id",
+   "time_ns",
+   "time",
+   "time_unix_nano",
+   "observed_time_unix_nano",
+   "observed_time",
+   "severity_number",
+   "severity_text",
+   "body",
+   "attrs",
+   "dropped_attributes_count",
+   "flags",
+   "event_name",
+   "service_name",
+   "scope_name",
+   "scope_version",
+   "resource_schema_url",
+   "scope_schema_url",
+   "resource",
+   "scope",
+   "arrival",
+   "seq"
+  ],
+  "metric_series": [
+   "series_id",
+   "name",
+   "kind",
+   "temporality",
+   "monotonic",
+   "unit",
+   "description",
+   "metadata",
+   "service_name",
+   "scope_name",
+   "scope_version",
+   "resource_schema_url",
+   "scope_schema_url",
+   "resource",
+   "scope",
+   "attrs"
+  ],
+  "metric_points": [
+   "series_id",
+   "time_ns",
+   "time",
+   "start_ns",
+   "start_time",
+   "flags",
+   "int_value",
+   "double_value",
+   "count",
+   "sum",
+   "min",
+   "max",
+   "bounds",
+   "bucket_counts",
+   "scale",
+   "zero_count",
+   "zero_threshold",
+   "positive_offset",
+   "negative_offset",
+   "positive_counts",
+   "negative_counts",
+   "quantiles",
+   "quantile_values",
+   "exemplars"
+  ],
+  "annotations": [
+   "trace_id",
+   "span_id",
+   "time_ns",
+   "time",
+   "name",
+   "source",
+   "value",
+   "label",
+   "comment",
+   "arrival"
+  ]
+ },
+ "params_catalog": [
+  "after",
+  "annotation",
+  "annotation_label",
+  "annotation_max",
+  "annotation_min",
+  "annotation_source",
+  "before",
+  "by",
+  "error",
+  "from",
+  "kind",
+  "limit",
+  "model",
+  "monotonic",
+  "name",
+  "operation",
+  "q",
+  "semconv",
+  "service",
+  "severity_min",
+  "step",
+  "temporality",
+  "to",
+  "trace_id",
+  "unit"
+ ],
+ "edges": [
+  {
+   "from": "wal",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "manifest",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "payload",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "textindex",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "segment",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "segment",
+   "to": "payload",
+   "kind": "depends_on"
+  },
+  {
+   "from": "segment",
+   "to": "textindex",
+   "kind": "depends_on"
+  },
+  {
+   "from": "store",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "store",
+   "to": "manifest",
+   "kind": "depends_on"
+  },
+  {
+   "from": "store",
+   "to": "segment",
+   "kind": "dev/test"
+  },
+  {
+   "from": "store",
+   "to": "payload",
+   "kind": "dev/test"
+  },
+  {
+   "from": "store",
+   "to": "textindex",
+   "kind": "dev/test"
+  },
+  {
+   "from": "otlp",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "otlp",
+   "to": "payload",
+   "kind": "depends_on"
+  },
+  {
+   "from": "otlp",
+   "to": "semconv",
+   "kind": "depends_on"
+  },
+  {
+   "from": "otlp",
+   "to": "segment",
+   "kind": "dev/test"
+  },
+  {
+   "from": "otap",
+   "to": "core",
+   "kind": "dev/test"
+  },
+  {
+   "from": "otap",
+   "to": "otlp",
+   "kind": "dev/test"
+  },
+  {
+   "from": "engine",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "engine",
+   "to": "wal",
+   "kind": "depends_on"
+  },
+  {
+   "from": "engine",
+   "to": "segment",
+   "kind": "depends_on"
+  },
+  {
+   "from": "engine",
+   "to": "textindex",
+   "kind": "depends_on"
+  },
+  {
+   "from": "engine",
+   "to": "manifest",
+   "kind": "depends_on"
+  },
+  {
+   "from": "engine",
+   "to": "store",
+   "kind": "depends_on"
+  },
+  {
+   "from": "sql",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "sql",
+   "to": "engine",
+   "kind": "depends_on"
+  },
+  {
+   "from": "sql",
+   "to": "otlp",
+   "kind": "depends_on"
+  },
+  {
+   "from": "sql",
+   "to": "semconv",
+   "kind": "depends_on"
+  },
+  {
+   "from": "sql",
+   "to": "wal",
+   "kind": "dev/test"
+  },
+  {
+   "from": "server",
+   "to": "sql",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "engine",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "store",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "otlp",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "otap",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "wal",
+   "kind": "depends_on"
+  },
+  {
+   "from": "server",
+   "to": "semconv",
+   "kind": "depends_on"
+  },
+  {
+   "from": "testkit",
+   "to": "core",
+   "kind": "depends_on"
+  },
+  {
+   "from": "otap",
+   "to": "otlp",
+   "kind": "depends_on (dev/test)"
+  }
+ ]
+}

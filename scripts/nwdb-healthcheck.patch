@@ -1,0 +1,13 @@
+diff --git a/Dockerfile b/Dockerfile
+index bc8523a..41dfc08 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -14,7 +14,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
+ # The bucket clients (`--object-store az://...`, s3://, gs://) speak HTTPS and
+ # need the system's root certificates, which the slim image does not have.
+ RUN apt-get update \
+-    && apt-get install -y --no-install-recommends ca-certificates \
++    && apt-get install -y --no-install-recommends ca-certificates curl \
+     && rm -rf /var/lib/apt/lists/* \
+     && useradd --system --uid 10001 --home-dir /var/lib/nightswatchdb --shell /usr/sbin/nologin nwdb \
+     && mkdir -p /var/lib/nightswatchdb \
