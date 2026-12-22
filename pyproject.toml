@@ -1,7 +1,7 @@
 [project]
 name = "nwdb-mcp"
 version = "0.1.0"
-description = "An MCP server that puts an agent-facing observability layer on top of a running nightswatchDB instance"
+description = "MCP server for NightsWatchDB. Inspect OpenTelemetry and LLM agent traces, search logs, query metrics and run read-only SQL."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

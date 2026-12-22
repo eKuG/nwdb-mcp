@@ -1,107 +1,203 @@
 # nwdb-mcp
 
-An MCP server that puts an agent-facing observability layer on top of a running
-[nightswatchDB](https://github.com/eKuG/nightswatchDB) instance.
+An MCP server for [NightsWatchDB](https://github.com/eKuG/NightsWatchDB), the
+self-hosted database built for OpenTelemetry and LLM agent traces. Inspect
+traces, search logs, query metrics, aggregate token usage and attach annotations
+from any MCP client.
 
-## What it is
+> **Status: early development.** The server exposes nine tools over stdio.
+> It can run locally alongside NightsWatchDB or in a container. NightsWatchDB
+> has no authentication or TLS on its listeners, so the default setup is for
+> personal, local use.
 
-A single Python process that speaks MCP (Model Context Protocol) to any agent
-(client) and exposes nwdb's query and write surfaces as MCP tools. The storage
-engine (the hard 90%) is already built; this project adds only the conversation
-layer.
+## Why an MCP server
 
-## Two-tier data plane
+Agent traces contain repeated prompts, tool definitions and conversation
+history. Sending entire traces to a model can consume a large part of its
+context window before it has examined the first failure.
 
-- **Typed tools** over the HTTP API for the 90% cases (list, open, search, aggregate).
-- **`nwdb_sql`** passthrough over the PG wire for anything the typed tools don't cover.
+nwdb-mcp puts a query layer between an MCP client and NightsWatchDB:
 
-## Three contracts the server upholds
+- **Trace digests by default.** Span identifiers, parent relationships,
+  duration, status, errors and token counts stay alongside conversation content.
+  Repeated conversations and growing input history are represented by references.
+- **Drill down when needed.** Inspect raw spans or request a single span's
+  conversation in chunks, with cursors for subsequent pages.
+- **Budgeted responses.** Estimate the serialized response size, trim large
+  lists and metric results, and disclose truncation. The server's configured
+  token budget caps the budget a client can request.
+- **SQL for flexible queries.** Read the database's PostgreSQL-compatible
+  tables. SELECT and WITH queries have a server-side row limit before their
+  results are returned to the client.
+- **Write back observations.** Attach scores and comments to traces or spans
+  and surface rejected annotations as tool errors.
 
-Each of these was a past bug; the tests now enforce them.
+## How it works
 
-1. **The schema and the handler agree on names.** Every tool's input schema
-   declares the wire names (`from`, `to`, `q`, ...), and the handler reads
-   exactly those names out of the arguments dict. There is no `**arguments`
-   unpacking, so a schema that advertises `from` can never meet a handler that
-   expects `from_ns`.
+```text
+MCP client
+    |
+    | stdio
+    v
+nwdb-mcp (Python)
+    |                            |
+    | HTTP :4320                 | PostgreSQL wire :4322
+    v                            v
+         NightsWatchDB
+                ^
+                | OTLP gRPC :4317
+                |
+         OpenTelemetry SDK / Collector
+```
 
-2. **A failure is never a success.** A handler that cannot reach the database,
-   or a database that rejects a write, raises; the dispatcher turns that into
-   `is_error=True`. An HTTP 503 on `/healthz` is an error, not `{"ok": true}`.
+The MCP process queries an existing NightsWatchDB instance. Applications send
+their OpenTelemetry data directly to the database.
 
-3. **The event loop is never blocked.** The handlers are synchronous (httpx,
-   pg8000); the dispatcher runs each in a worker thread, so a slow query
-   cannot stall the server. Every PG socket operation carries a timeout.
+## Getting started
 
-## Context economy
-
-`get_trace` has two modes:
-- `mode=digest` (default): per-span header + **the full conversation** (input,
-  output, instructions, tool results), with **distinct content only** — a span
-  whose entire conversation is identical to an earlier one is rendered as a
-  reference, not a repetition. The dedup key covers the whole conversation, so
-  two spans with the same prompt but different answers are not conflated.
-- `mode=full`: raw span objects, only when the agent explicitly asks.
-
-Both modes paginate: the renderer measures the **final serialized output** and
-shrinks it to the requested `max_tokens`, returning a `next_offset` cursor when
-spans remain, so the agent can fetch the next page. The reported `approx_tokens`
-matches the real size (a fixed point, not an estimate taken before the metadata
-was added).
-
-## Setup
+Python 3.12 is used for development and the container image. Install the server
+from this checkout with [uv](https://docs.astral.sh/uv/):
 
 ```bash
+git clone https://github.com/eKuG/nwdb-mcp.git
+cd nwdb-mcp
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install -e ".[dev]"
 ```
 
-## Run
+Start NightsWatchDB using its [setup instructions](https://github.com/eKuG/NightsWatchDB#readme)
+or the Docker setup below. Then start the MCP server:
 
 ```bash
-# Point at a running nwdb instance
 export NWDB_API_ADDR=127.0.0.1:4320
 export NWDB_PG_ADDR=127.0.0.1:4322
-
-# Run the server (stdio transport)
 nwdb-mcp
 ```
 
-## Run in Docker (end to end)
+For an MCP client that uses an `mcpServers` JSON configuration, use the absolute
+path to the executable in the virtual environment:
 
-The whole stack — nightswatchDB plus the MCP server's test client — runs in a
-container, so the end-to-end path can be exercised without a local Python setup:
-
-```bash
-# Build the image and run the end-to-end test client against a nwdb instance.
-docker compose run --rm mcp-test
+```json
+{
+  "mcpServers": {
+    "nwdb": {
+      "command": "/absolute/path/to/nwdb-mcp/.venv/bin/nwdb-mcp",
+      "env": {
+        "NWDB_API_ADDR": "127.0.0.1:4320",
+        "NWDB_PG_ADDR": "127.0.0.1:4322",
+        "NWDB_MCP_MAX_TOKENS": "12000"
+      }
+    }
+  }
+}
 ```
 
-`docker-compose.yml` starts a `nightswatchdb` instance and an `mcp-test`
-service that runs the server's integration tests against it. The MCP server
-itself speaks stdio, so it is normally launched by an MCP client (Claude
-Desktop, etc.) rather than run as a long-lived service; the compose file
-provides the database side and a way to run the client round-trip.
-
-> **Note:** this machine has no docker daemon, so the image is not built or run
-> here. The `Dockerfile` and `docker-compose.yml` are provided so the
-> containerized end-to-end test can be run on a machine that has one.
+The MCP client launches the process over stdio. Keep the database running
+while using the tools.
 
 ## Tools
 
 | Tool | What it does |
-|------|--------------|
-| `nwdb_status` | Liveness and basic state |
-| `nwdb_list_traces` | List traces matching filters (`from`/`to` in ns) |
-| `nwdb_get_trace` | Open a single trace (digest or full, paginated) |
-| `nwdb_search` | Full-text search over message text (`q`) |
-| `nwdb_logs` | List or search logs, with a `before` pagination cursor |
-| `nwdb_metrics` | Query metrics over time buckets (`step` in ns, `q` for quantile) |
-| `nwdb_tokens` | Token totals over a time range, per operation |
-| `nwdb_sql` | Run read-only SQL (the escape hatch) |
-| `nwdb_annotate` | Attach a score/comment to a trace or span |
+|---|---|
+| `nwdb_status` | Check database health and statistics |
+| `nwdb_list_traces` | List trace summaries by time, service, model or error status |
+| `nwdb_get_trace` | Open a trace in digest or full mode, with span and conversation pagination |
+| `nwdb_search` | Search stored message text |
+| `nwdb_logs` | List or search logs, with severity, trace ID and backward pagination filters |
+| `nwdb_metrics` | Query metric buckets and group or filter by attributes |
+| `nwdb_tokens` | Aggregate input and output token usage, optionally filtered by operation |
+| `nwdb_sql` | Run a single read-only SQL statement |
+| `nwdb_annotate` | Write a score or comment on a trace or span |
+
+Time filters and metric steps are integer Unix nanoseconds. Quantile queries
+take a `q` between 0 and 1.
+
+### Example tool calls
+
+Find recent errors:
+
+```json
+{"service": "agent", "error": true, "limit": 10}
+```
+
+Open one of the returned trace IDs with `nwdb_get_trace`:
+
+```json
+{"trace_id": "00000000000000000000000000000001", "mode": "digest", "max_tokens": 2000}
+```
+
+To page through spans, pass the returned `next_offset` as `offset`. To drill
+into an oversized conversation, pass `span_index` and use
+`conversation_next_offset` as the next `conversation_offset`.
+
+For SQL, use the tables exposed by NightsWatchDB. For example:
+
+```sql
+SELECT root_service, count(*) AS traces
+FROM traces
+GROUP BY root_service
+ORDER BY traces DESC
+LIMIT 20;
+```
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NWDB_API_ADDR` | `127.0.0.1:4320` | NightsWatchDB HTTP API |
+| `NWDB_PG_ADDR` | `127.0.0.1:4322` | Read-only PostgreSQL wire endpoint |
+| `NWDB_MCP_MAX_TOKENS` | `12000` | Approximate per-response token budget |
+
+The estimate uses the length of serialized JSON at roughly four characters
+per token. Actual token counts depend on the model. Large responses can omit
+content or request a narrower query. The SQL path limits SELECT and WITH
+result sets to 1,000 rows before response-budget trimming.
+
+## Run the Docker stack
+
+The database checkout is a separate dependency. The compose file builds it
+from the `nightswatchdb/` directory. The following checkout matches the
+database version used during development; the included patch installs curl
+for its health check.
+
+```bash
+git clone https://github.com/eKuG/NightsWatchDB.git nightswatchdb
+git -C nightswatchdb checkout 1a96f97ed32a0fee8746c6c00a13431b353a5c53
+git -C nightswatchdb apply ../scripts/nwdb-healthcheck.patch
+docker compose build
+docker compose up -d nightswatchdb
+docker compose run --rm mcp-test
+```
+
+The smoke test launches the MCP process, discovers its tools and exercises
+health, trace listing, SQL and logs over the database's live endpoints.
+All published database ports bind to localhost.
+
+Stop the stack with `docker compose down`.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+Unit tests cover digest rendering and pagination, response budgets, HTTP
+contracts, SQL statement wrapping and MCP tool dispatch. Integration tests
+use a running NightsWatchDB instance and skip when it is unavailable.
+
+## Repository layout
+
+| Path | What it is |
+|---|---|
+| `src/nwdb_mcp/` | MCP tools, HTTP client, SQL client, digest renderer and API contracts |
+| `tests/` | Unit and live integration tests |
+| `scripts/` | Synthetic trace ingestion and Docker smoke test |
+| `knowledge/` | Notes on the upstream database's APIs, crates and storage formats |
+| `DESIGN.md` | Initial design and reasoning |
+| `Dockerfile` | MCP server image |
+| `docker-compose.yml` | Local database and smoke-test stack |
 
 ## License
 
-MIT
+[MIT](LICENSE).
