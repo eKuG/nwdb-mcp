@@ -15,7 +15,7 @@ from . import contracts
 
 
 class Backend:
-    """A connected (or connectable) nightswatchDB instance."""
+    """A connected (or connectable) NightsWatchDB instance."""
 
     def __init__(self, api_url: str, pg_dsn: str, timeout: float = 30.0) -> None:
         self.api_url = api_url.rstrip("/")
@@ -63,13 +63,13 @@ class Backend:
         annotation_max: Optional[float] = None,
         annotation_label: Optional[str] = None,
     ) -> dict[str, Any]:
-        """GET /api/v1/traces — returns `{"traces":[...summary...], ...}`."""
+        """GET /api/v1/traces: returns `{"traces":[...summary...], ...}`."""
         return self._get("/api/v1/traces", contracts.traces_list_params(
             from_ns, to_ns, service, model, error, limit,
             annotation, annotation_source, annotation_min, annotation_max, annotation_label))
 
     def get_trace(self, trace_id: str) -> dict[str, Any]:
-        """GET /api/v1/traces/{id} — returns the full trace (spans + annotations)."""
+        """GET /api/v1/traces/{id}: returns the full trace (spans + annotations)."""
         return self._get(f"/api/v1/traces/{trace_id}")
 
     def get_trace_protobuf(self, trace_id: str) -> bytes:
@@ -83,14 +83,14 @@ class Backend:
 
     def search(self, q: str, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                limit: int = contracts.DEFAULT_LIMIT) -> dict[str, Any]:
-        """GET /api/v1/search — returns `{"spans":[...], "searched_through_lsn":N}`."""
+        """GET /api/v1/search: returns `{"spans":[...], "searched_through_lsn":N}`."""
         return self._get("/api/v1/search", contracts.search_params(q, from_ns, to_ns, limit))
 
     def logs(self, q: Optional[str] = None, from_ns: Optional[int] = None,
              to_ns: Optional[int] = None, severity_min: Optional[str] = None,
              trace_id: Optional[str] = None, before: Optional[str] = None,
              limit: int = contracts.DEFAULT_LIMIT, service: Optional[str] = None) -> dict[str, Any]:
-        """GET /api/v1/logs — a page of `logs` plus `next`, the KEY of the last
+        """GET /api/v1/logs: a page of `logs` plus `next`, the KEY of the last
         record returned (pass it as `before` for the next page; the API keeps
         only records strictly below it)."""
         return self._get("/api/v1/logs", contracts.logs_params(
@@ -103,14 +103,14 @@ class Backend:
                 by: Optional[list[str]] = None,
                 attributes: Optional[dict[str, str]] = None,
                 semconv: Optional[bool] = None) -> dict[str, Any]:
-        """GET /api/v1/metrics/query — `name` and `fn` are required."""
+        """GET /api/v1/metrics/query: `name` and `fn` are required."""
         return self._get("/api/v1/metrics/query", contracts.metrics_query_params(
             name, fn, from_ns, to_ns, step, q, unit, kind, monotonic, by, attributes, semconv))
 
     def tokens(self, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                operation: Optional[str] = None,
                limit: int = contracts.TOKENS_DEFAULT_LIMIT) -> dict[str, Any]:
-        """GET /api/v1/tokens — token totals per operation (no model filter)."""
+        """GET /api/v1/tokens: token totals per operation (no model filter)."""
         return self._get("/api/v1/tokens", contracts.tokens_params(from_ns, to_ns, operation, limit))
 
     # ---- write path --------------------------------------------------------
@@ -120,7 +120,7 @@ class Backend:
                  time_ns: Optional[int] = None, value: Optional[float] = None,
                  label: Optional[str] = None, comment: Optional[str] = None,
                  delete: Optional[bool] = None) -> dict[str, Any]:
-        """POST /api/v1/annotations — each item has a per-item `trace_id` and a
+        """POST /api/v1/annotations: each item has a per-item `trace_id` and a
         `comment` field (the server's Item struct, verified)."""
         item = {
             "trace_id": trace_id,
@@ -138,7 +138,7 @@ class Backend:
         # nwdb ALWAYS answers HTTP 200 for this endpoint; the per-item outcome is
         # in the body: {"accepted": N, "rejected": [{"index": i, "error": "..."}]}.
         # Checking only the status code would report a rejected annotation as a
-        # success — a write that never happened, presented as done. So the body is
+        # success, a write that never happened, presented as done. So the body is
         # inspected: any rejection raises, and the dispatcher turns that into
         # is_error for the agent.
         rejected = result.get("rejected") if isinstance(result, dict) else None

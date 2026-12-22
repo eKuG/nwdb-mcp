@@ -70,7 +70,7 @@ class FakeBackend:
     def logs(self, q: Optional[str] = None, **kwargs) -> dict[str, Any]:
         self.received.append(("logs", {"q": q, **kwargs}))
         # Real shape (verified against the API): a page of records, each with a
-        # `key`, plus `next` — the key of the LAST record returned, which the
+        # `key`, plus `next`: the key of the LAST record returned, which the
         # caller passes as `before` for the next page.
         return {"logs": [], "next": None}
 

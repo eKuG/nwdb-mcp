@@ -2,8 +2,8 @@
 nwdb instance.
 
 These are skipped if no instance is running. When an instance IS running, the
-tests assert the SUCCESS shape and fail on any error — they never accept
-`{"error": ...}` as a passing result (the review's point: a green suite that
+tests assert the SUCCESS shape and fail on any error: they never accept
+`{"error": ...}` as a passing result (a green suite that
 accepts errors as passes hides real failures).
 """
 import json
@@ -147,9 +147,9 @@ async def test_sql_rejects_writes(live_backend):
 
 @pytest.mark.asyncio
 async def test_sql_row_limit_is_applied_at_the_source(live_backend):
-    """Round-9: the SQL path used to fetchALL rows and trim afterwards. The row
+    """The SQL path used to fetchALL rows and trim afterwards. The row
     cap is now a SERVER-SIDE LIMIT (the statement is wrapped), so a huge result
-    never crosses the wire in full — and the truncated page says so honestly."""
+    never crosses the wire in full, and the truncated page says so honestly."""
     from nwdb_mcp import pg
 
     # 5,000 rows on the server; ask for 100. The wrap executes on the real wire.
@@ -170,9 +170,9 @@ async def test_sql_row_limit_is_applied_at_the_source(live_backend):
 
 @pytest.mark.asyncio
 async def test_sql_row_limit_cannot_be_bypassed_by_comment_or_paren_forms(live_backend):
-    """Round-10 High: the head check read words[0] literally, so valid scan
-    forms that don't START with a bare SELECT/WITH keyword — leading comments
-    (`-- …`, `/* … */`, nesting included) and parenthesized selects — sailed
+    """The head check read words[0] literally, so valid scan
+    forms that don't START with a bare SELECT/WITH keyword: leading comments
+    (`-- …`, `/* … */`, nesting included) and parenthesized selects, sailed
     through unwrapped and loaded unbounded rows. Each form must still be
     wrapped and capped on the real wire."""
     from nwdb_mcp import pg
@@ -192,9 +192,9 @@ async def test_sql_row_limit_cannot_be_bypassed_by_comment_or_paren_forms(live_b
 
 @pytest.mark.asyncio
 async def test_sql_wrap_handles_terminator_comments_and_quoted_semicolons(live_backend):
-    """Round-11: `SELECT …; -- report` is VALID on the wire (verified), but the
+    """`SELECT …; -- report` is VALID on the wire (verified), but the
     naive ends-with(";") strip missed the semicolon behind the comment and the
-    wrap died on a syntax error — a false failure the wrapping itself introduced.
+    wrap died on a syntax error, a false failure the wrapping itself introduced.
     On the real wire: terminator+comment executes AND stays capped; `;` inside
     strings/dollar-quotes is content, never a terminator."""
     from nwdb_mcp import pg
@@ -211,7 +211,7 @@ async def test_sql_wrap_handles_terminator_comments_and_quoted_semicolons(live_b
     assert out["rows"] == [["a;b"]]
 
     # A leading empty statement is valid (verified) and used to dodge the head
-    # check entirely; it must be wrapped — and so capped.
+    # check entirely; it must be wrapped, and so capped.
     out = pg.run(live_backend.pg_dsn,
                  ";SELECT x FROM generate_series(1, 5000) AS t(x)", max_rows=100)
     assert len(out["rows"]) == 100

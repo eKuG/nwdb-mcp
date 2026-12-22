@@ -2,9 +2,9 @@
 
 The row-limit WRAPPING is the security-relevant part: `SELECT *` over a wide
 table must be capped at the SOURCE (server-side LIMIT), because pg8000 buffers
-whatever the server sends — a client-side-only cap would not bound memory. The
+whatever the server sends. A client-side-only cap would not bound memory. The
 statement PARSER behind the wrap decides what may be wrapped at all (comments,
-quotes, dollar-quotes, terminators — every wire form probed live). Live-wire
+quotes, dollar-quotes, terminators: every wire form probed live). Live-wire
 behaviour (the wrap actually executing, truncation flags) is covered by
 tests/test_integration.py.
 """
@@ -26,7 +26,7 @@ def test_row_limited_wraps_select_and_with():
 
 
 def test_row_limited_strips_trailing_semicolons():
-    # Inside a subquery a semicolon is a syntax error — strip before wrapping.
+    # Inside a subquery a semicolon is a syntax error: strip before wrapping.
     wrapped = pg._row_limited("SELECT 1 AS x;  ", 10)
     assert ";" not in wrapped
     assert "SELECT 1 AS x" in wrapped
@@ -34,9 +34,9 @@ def test_row_limited_strips_trailing_semicolons():
 
 
 def test_row_limited_strips_semicolon_followed_by_comments():
-    """The reviewer's case: `SELECT 1; -- report` is VALID on the wire (verified)
+    """`SELECT 1; -- report` is VALID on the wire (verified)
     but ends with comment trivia, so the old ends-with(";") strip missed the
-    semicolon and the wrap died on a syntax error inside the subquery — a false
+    semicolon and the wrap died on a syntax error inside the subquery, a false
     failure the wrapping itself introduced."""
     for q in ("SELECT 1; -- report",
               "SELECT 1; /* report */",
@@ -66,7 +66,7 @@ def test_row_limited_treats_quoted_semicolons_as_content():
 
 def test_row_limited_rejects_multiple_statements():
     """nwdb accepts `SELECT 1; SELECT 2` (verified), but a subquery cannot hold
-    two statements — and passing them through unwrapped would bypass the row cap
+    two statements, and passing them through unwrapped would bypass the row cap
     entirely. The parser must refuse, not silently pass or half-wrap."""
     with pytest.raises(ValueError, match="statements"):
         pg._row_limited("SELECT 1 AS x; SELECT 2 AS y", 10)
@@ -124,7 +124,7 @@ def test_row_limited_wraps_paren_selects_and_glued_tokens():
 
 
 def test_row_limited_word_boundaries_and_invalid_trivia():
-    # SELECTED is not a scan — it must not be wrapped.
+    # SELECTED is not a scan: it must not be wrapped.
     assert pg._row_limited("SELECTED AS x", 10) == "SELECTED AS x"
     # Unterminated trivia is an invalid statement (server rejects with 42601);
     # leave it alone rather than produce a confusing wrapped error.

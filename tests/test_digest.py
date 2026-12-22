@@ -2,7 +2,7 @@
 
 These test the digest against the REAL gen_ai.* attributes (structured message
 arrays and plain strings, input AND output), and verify the budget is enforced on
-the OUTPUT by asserting the final response size — not just a flag.
+the OUTPUT by asserting the final response size, not just a flag.
 """
 import json
 import pytest
@@ -28,7 +28,7 @@ def test_digest_reads_input_and_output():
     out = digest.render_trace(trace, mode="digest")
     assert out["span_count"] == 1
     conv = out["spans"][0]["conversation"]
-    # BOTH the input and the output are present — the assistant response is
+    # BOTH the input and the output are present: the assistant response is
     # not lost behind the input message.
     assert conv["input"] == "What is the capital of France?"
     assert conv["output"] == "The capital of France is Paris."
@@ -57,7 +57,7 @@ def test_digest_normalizes_structured_message_arrays():
 
 def test_digest_reads_input_output_value_keys():
     """The wire's CONTENT_KEYS (crates/otlp splitter.rs) include `input.value`
-    and `output.value` — spans using that convention carry their WHOLE
+    and `output.value`: spans using that convention carry their WHOLE
     conversation there. Dropping the keys rendered such spans content-free."""
     trace = {"trace_id": "abc", "spans": [
         {"span_id": "s0", "service_name": "svc", "name": "op",
@@ -74,7 +74,7 @@ def test_digest_reads_input_output_value_keys():
 def test_digest_keeps_embedded_tool_call_metadata():
     """An assistant message routinely carries text AND `tool_calls`; a tool
     result carries the tool's `name`. Extracting only the content field dropped
-    both — the first things worth seeing when debugging an agent run."""
+    both, the first things worth seeing when debugging an agent run."""
     messages = [
         {"role": "user", "content": "what's the weather in SF?"},
         {"role": "assistant", "content": "let me check",
@@ -100,11 +100,11 @@ def test_digest_keeps_embedded_tool_call_metadata():
 
 
 def test_digest_parallel_tool_calls_are_matchable_by_id():
-    """Round-10 regression: parallel tool calls rendered name+args with the id
-    DROPPED, and tool results carried no `tool_call_id` — with N calls in
+    """Parallel tool calls rendered name+args with the id
+    DROPPED, and tool results carried no `tool_call_id`: with N calls in
     flight the agent could not tell which result answered which call. The id
     rides on both sides and matches: `name(args)#<id>` on the call,
-    `tool_call_id=<id>` on the result — the same string."""
+    `tool_call_id=<id>` on the result, the same string."""
     messages = [
         {"role": "user", "content": "SF and Paris weather?"},
         {"role": "assistant", "content": "checking both",
@@ -137,7 +137,7 @@ def test_digest_parallel_tool_calls_are_matchable_by_id():
 
 def test_digest_tool_call_id_aliases_and_flat_calls():
     """Id aliases from other instrumentations (`call_id` on results, ids on
-    FLAT call variants) are correlated too — and a result with no id at all
+    FLAT call variants) are correlated too, and a result with no id at all
     simply renders without one (nothing invented)."""
     messages = [
         {"role": "assistant", "content": "checking the clock",
@@ -249,7 +249,7 @@ def test_budget_is_enforced_on_the_final_output():
 def test_no_iteration_cap_can_return_oversized_output():
     """Regression: a fixed 64-iteration truncation cap once returned ~17,771
     tokens for a 100-token request when MANY spans each had a moderate
-    conversation — every round measured one entry against the WHOLE budget, so
+    conversation: every round measured one entry against the WHOLE budget, so
     the loop exhausted its cap and returned the oversized result. The fit loop
     must converge for ANY number of spans at ANY budget: either the output fits,
     or it carries an honest note and no content."""
@@ -278,7 +278,7 @@ def test_no_iteration_cap_can_return_oversized_output():
 def test_cut_to_chars_never_exceeds_its_budget():
     """Regression: the truncation marker ("… [truncated]", 13 chars) used to be
     appended even when the remaining room was smaller than the marker, so a cut
-    could RETURN MORE than its budget — and halving a conversation past that
+    could RETURN MORE than its budget, and halving a conversation past that
     point re-emitted the same size every round. Zero progress = the shrink loop
     burned its fuse and returned a single header (the 19-second digest)."""
     conv = {"input": "m" * 50, "output": "r" * 50, "tool_args": "a" * 50}
@@ -289,7 +289,7 @@ def test_cut_to_chars_never_exceeds_its_budget():
 
 
 def test_digest_with_many_spans_and_small_budget_is_fast():
-    """Regression: marker overshoot stalled the shrink loop on a 50-span trace —
+    """Regression: marker overshoot stalled the shrink loop on a 50-span trace:
     4096 wasted full renders (19s wall clock) before the fuse dropped everything
     to one header. With strict progress per round the same call must complete
     promptly AND respect the budget."""
@@ -303,7 +303,7 @@ def test_digest_with_many_spans_and_small_budget_is_fast():
     t0 = _time.time()
     out = digest.render_trace(trace, mode="digest", max_tokens=200)
     elapsed = _time.time() - t0
-    assert elapsed < 5.0, f"digest took {elapsed:.1f}s — the shrink loop stalled"
+    assert elapsed < 5.0, f"digest took {elapsed:.1f}s: the shrink loop stalled"
     assert _size(out) <= 200
     # The cursor made progress: something (even header-only) was shown.
     assert out.get("_budget", {}).get("approx_tokens") is not None
@@ -340,7 +340,7 @@ def test_full_mode_paginates_too():
 
 def test_full_mode_annotations_cannot_blow_the_budget():
     """Regression: trace-level annotations ride along in full mode and no amount
-    of span dropping shrinks them — a trace with big annotations once came back
+    of span dropping shrinks them: a trace with big annotations once came back
     at 2,604 estimated tokens for a 100-token request. Annotations must be
     dropped with an honest note; only the note itself may run slightly over."""
     spans = [{"span_id": f"s{i}", "service_name": "svc", "name": "op",
@@ -358,8 +358,8 @@ def test_full_mode_annotations_cannot_blow_the_budget():
 
 
 def test_full_mode_annotations_do_not_eject_every_span():
-    """Round-7 regression: annotations are fixed overhead decided AFTER the span
-    shrink loop used to measure every candidate WITH them in — if they alone
+    """Annotations are fixed overhead decided AFTER the span
+    shrink loop used to measure every candidate WITH them in: if they alone
     overflowed, each iteration overflowed and EVERY span was dropped before the
     annotations were removed (zero content shown). Inclusion must be decided
     BEFORE the loop: annotations go first, spans survive."""
@@ -379,8 +379,8 @@ def test_full_mode_annotations_do_not_eject_every_span():
 
 
 def test_negative_offsets_are_rejected_not_duplicated():
-    """Round-7 regression: a negative `offset` reached range(offset, n) and
-    indexed spans from the END — duplicate spans at the head of the page with an
+    """A negative `offset` reached range(offset, n) and
+    indexed spans from the END, duplicate spans at the head of the page with an
     inflated `remaining`, presented as data. A bad offset is a failed call
     (ValueError -> is_error=True), in both paging modes and for the
     conversation chunker, never a silently-reinterpreted page."""
@@ -395,19 +395,19 @@ def test_negative_offsets_are_rejected_not_duplicated():
             digest.render_trace(trace, mode=mode, max_tokens=100000, offset=-2)
 
     # The drill-in path rejects a negative conversation offset too (it used to
-    # clamp silently to 0 — content the agent never asked for).
+    # clamp silently to 0: content the agent never asked for).
     with pytest.raises(ValueError, match="conversation_offset"):
         digest.render_trace(trace, mode="digest", max_tokens=100000,
                             span_index=0, conversation_offset=-10)
 
-    # offset=0 still works — the guard rejects only negatives.
+    # offset=0 still works: the guard rejects only negatives.
     out = digest.render_trace(trace, mode="digest", max_tokens=100000, offset=0)
     assert out["returned_spans"] == 5
 
 
 def test_full_mode_moderate_annotations_never_block_spans():
-    """Round-9 regression: annotations that FIT ALONE but not alongside any span
-    used to keep the metadata and eject every span (the round-7 rule only dropped
+    """Annotations that FIT ALONE but not alongside any span
+    used to keep the metadata and eject every span (the earlier rule only dropped
     them when they overflowed with zero spans). Spans win: the loop runs
     annotation-free, annotations are re-offered only when they still fit."""
     spans = [{"span_id": f"s{i}", "service_name": "svc", "name": "op",
@@ -427,11 +427,11 @@ def test_full_mode_moderate_annotations_never_block_spans():
 
 
 def test_full_mode_omission_note_is_measured_not_appended_afterwards():
-    """Round-10 regression: the 'annotations omitted' note was appended to the
-    FINAL page after the shrink loop had measured candidates WITHOUT it — on this
+    """The 'annotations omitted' note was appended to the
+    FINAL page after the shrink loop had measured candidates WITHOUT it: on this
     trace, budget 400 used to come back at an estimated 417 tokens (and 300 at
     310): disclosure metadata riding past the ceiling. The note is part of the
-    output, so every shrink candidate must be measured WITH it — fewer spans
+    output, so every shrink candidate must be measured WITH it, fewer spans
     rather than an overrun, and the omission is still disclosed."""
     spans = [{"span_id": f"s{i}", "service_name": "svc", "name": "op",
               "start_ns": i, "end_ns": i + 1,
@@ -450,7 +450,7 @@ def test_full_mode_omission_note_is_measured_not_appended_afterwards():
         assert out.get("next_offset") == out["returned_spans"]
 
     # Sweep the whole transition zone: once any span is shown, the page with its
-    # note must fit (the round-3/empty-page degradation is a separate case).
+    # note must fit (the empty-page degradation is a separate case).
     for budget in range(240, 460, 5):
         out = digest.render_trace(trace, mode="full", max_tokens=budget)
         assert _size(out) <= budget, f"budget={budget}: came back at {_size(out)}"
@@ -498,7 +498,7 @@ def test_duration_ns_with_zero_start():
     assert out["spans"][0]["duration_ns"] == 100
 
 
-# ---- finding #1: pagination must never trap the agent ---------------------------------
+# ---- pagination must never trap the agent ---------------------------------
 
 def _huge_span_trace():
     return {"trace_id": "abc", "spans": [
@@ -512,7 +512,7 @@ def _huge_span_trace():
 
 def test_following_the_cursor_always_advances():
     """An agent that re-calls with the returned next_offset must strictly advance
-    and terminate — no page may carry a cursor that reproduces the same page."""
+    and terminate: no page may carry a cursor that reproduces the same page."""
     trace = _huge_span_trace()
     offset = 0
     seen_pages = 0
@@ -530,7 +530,7 @@ def test_following_the_cursor_always_advances():
 def test_huge_span_page_advances_instead_of_looping():
     """When a single conversation alone exceeds the budget, the page still moves:
     the span comes back as a marked truncated portion (or, if not even that fits,
-    header-only with a drill-in pointer) — never an empty page with a stuck cursor."""
+    header-only with a drill-in pointer), never an empty page with a stuck cursor."""
     trace = _huge_span_trace()
     out = digest.render_trace(trace, mode="digest", max_tokens=300)
     assert _size(out) <= 300
@@ -575,7 +575,7 @@ def test_single_span_conversation_chunks_to_completion():
 
 
 def test_tiny_span_budget_returns_honest_note_without_cursor():
-    """Below even one span header: an honest note and NO cursor — nothing to
+    """Below even one span header: an honest note and NO cursor: nothing to
     re-request, so no loop is possible."""
     trace = _huge_span_trace()
     out = digest.render_trace(trace, mode="digest", max_tokens=20)
@@ -592,7 +592,7 @@ def test_tiny_span_budget_returns_honest_note_without_cursor():
 
 def test_chunking_never_returns_an_empty_chunk_with_an_unchanged_cursor():
     """Regression: the old shrink loop could trim a chunk to EMPTY and return
-    `conversation_next_offset` equal to the offset just requested — an infinite
+    `conversation_next_offset` equal to the offset just requested, an infinite
     loop. Sweeping budgets and offsets, every response must either advance the
     cursor (next_offset > requested), mark the conversation complete, or carry
     an honest too-small note with NO cursor."""
@@ -610,7 +610,7 @@ def test_chunking_never_returns_an_empty_chunk_with_an_unchanged_cursor():
                     f"stuck cursor: budget={budget} start={start}")
                 assert sp["conversation"] != "" or sp["conversation_next_offset"] > start
             elif sp.get("conversation_complete"):
-                pass  # terminal state — fine
+                pass  # terminal state: fine
             else:
                 assert "too small" in out.get("note", ""), (
                     f"no cursor, no complete, no honest note: {out}")
@@ -627,7 +627,7 @@ def test_span_index_out_of_range_and_contentless():
     assert out["has_conversation"] is False
 
 
-# ---- finding #5: tool content attrs, growing-history dedup, full-mode annotations ------
+# ---- tool content attrs, growing-history dedup, full-mode annotations ------
 
 def test_digest_reads_tool_call_content_attributes():
     """The CURRENT OTel GenAI tool keys (gen_ai.tool.call.arguments,
@@ -647,7 +647,7 @@ def test_digest_reads_tool_call_content_attributes():
     out = digest.render_trace(trace, mode="digest")
     conv = out["spans"][0]["conversation"]
     # The arguments are read and rendered as readable text (the normalizer turns
-    # a flat JSON object into `key=value` lines, never raw JSON) — the point is
+    # a flat JSON object into `key=value` lines, never raw JSON); the point is
     # that they are PRESENT, not lost behind the prompt.
     assert "city=Paris" in conv["tool_arguments"]
     assert conv["tool_result"] == "sunny, 21C"
@@ -657,7 +657,7 @@ def test_digest_reads_tool_call_content_attributes():
 def test_growing_history_input_is_deduped_to_the_delta():
     """Agent traces repeat the same growing conversation prefix at every LLM
     call. A span whose input EXTENDS a previous span's input shows only the new
-    messages, with a pointer to where the shared prefix lives — while distinct
+    messages, with a pointer to where the shared prefix lives, while distinct
     outputs keep whole-conversation dedup (content_distinct) intact."""
     trace = {"trace_id": "abc", "spans": [
         {"span_id": "s0", "service_name": "agent", "name": "llm",

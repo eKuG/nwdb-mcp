@@ -8,13 +8,13 @@ from nwdb_mcp import contracts
 
 
 def test_traces_list_params():
-    """GET /api/v1/traces — the server reads these exact names."""
+    """GET /api/v1/traces: the server reads these exact names."""
     p = contracts.traces_list_params(from_ns=100, to_ns=200, service="svc",
-                                     model="gpt-4", error=True, limit=50)
+                                     model="example-model", error=True, limit=50)
     assert p["from"] == 100
     assert p["to"] == 200
     assert p["service"] == "svc"
-    assert p["model"] == "gpt-4"
+    assert p["model"] == "example-model"
     assert p["error"] == "true"
     assert p["limit"] == 50
 
@@ -28,7 +28,7 @@ def test_traces_list_params_omits_unset():
 
 
 def test_search_params():
-    """GET /api/v1/search — `q` is required."""
+    """GET /api/v1/search: `q` is required."""
     p = contracts.search_params(q="find me", from_ns=100, to_ns=200, limit=30)
     assert p["q"] == "find me"
     assert p["from"] == 100
@@ -37,7 +37,7 @@ def test_search_params():
 
 
 def test_logs_params():
-    """GET /api/v1/logs — `before` is the pagination cursor."""
+    """GET /api/v1/logs: `before` is the pagination cursor."""
     p = contracts.logs_params(q="test", severity_min="error", before="123.456.7", limit=10)
     assert p["q"] == "test"
     assert p["severity_min"] == "error"
@@ -46,7 +46,7 @@ def test_logs_params():
 
 
 def test_metrics_query_params():
-    """GET /api/v1/metrics/query — `name` and `fn` are required."""
+    """GET /api/v1/metrics/query: `name` and `fn` are required."""
     p = contracts.metrics_query_params(name="cpu.usage", fn="rate", from_ns=100,
                                        to_ns=200, step="5m", by=["host"],
                                        attributes={"env": "prod"})
@@ -66,7 +66,7 @@ def test_metrics_query_params_rejects_unknown_fn():
 
 
 def test_tokens_params():
-    """GET /api/v1/tokens — `operation` is the only filter (no model)."""
+    """GET /api/v1/tokens: `operation` is the only filter (no model)."""
     p = contracts.tokens_params(from_ns=100, to_ns=200, operation="generate")
     assert p["from"] == 100
     assert p["to"] == 200
@@ -76,7 +76,7 @@ def test_tokens_params():
 
 
 def test_annotations_request():
-    """POST /api/v1/annotations — each item has a per-item `trace_id` and `comment`."""
+    """POST /api/v1/annotations: each item has a per-item `trace_id` and `comment`."""
     body = contracts.annotations_request([
         {"trace_id": "abc", "name": "common", "value": 5, "comment": "great"},
     ])
@@ -103,7 +103,7 @@ def test_result_parsing():
     data = {"results": [{"name": "m", "data": {"points": []}}]}
     assert len(contracts.metrics_result(data)) == 1
     # Tokens
-    data = {"models": [{"model": "gpt-4", "count": 100}]}
+    data = {"models": [{"model": "example-model", "count": 100}]}
     assert len(contracts.tokens_result(data)) == 1
     # Search
     data = {"spans": [{"trace_id": "abc"}], "searched_through_lsn": 1}

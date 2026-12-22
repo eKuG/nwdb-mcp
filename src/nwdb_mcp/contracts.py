@@ -1,4 +1,4 @@
-"""The single source of truth for the nightswatchDB HTTP/SQL contracts.
+"""The single source of truth for the NightsWatchDB HTTP/SQL contracts.
 
 Every request shape and response shape the server emits or parses is defined
 here, verified against the Rust source (crates/server/src/api.rs,
@@ -42,7 +42,7 @@ def traces_list_params(
     annotation_max: Optional[float] = None,
     annotation_label: Optional[str] = None,
 ) -> dict[str, Any]:
-    """GET /api/v1/traces — the server reads these exact names (verified)."""
+    """GET /api/v1/traces: the server reads these exact names (verified)."""
     p: dict[str, Any] = {}
     if from_ns is not None:
         p["from"] = from_ns
@@ -70,7 +70,7 @@ def traces_list_params(
 
 def search_params(q: str, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                   limit: int = DEFAULT_LIMIT) -> dict[str, Any]:
-    """GET /api/v1/search — `q` is required."""
+    """GET /api/v1/search: `q` is required."""
     p: dict[str, Any] = {"q": q, "limit": _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT)}
     if from_ns is not None:
         p["from"] = from_ns
@@ -83,7 +83,7 @@ def logs_params(q: Optional[str] = None, from_ns: Optional[int] = None,
                 to_ns: Optional[int] = None, severity_min: Optional[str] = None,
                 trace_id: Optional[str] = None, before: Optional[str] = None,
                 limit: int = DEFAULT_LIMIT, service: Optional[str] = None) -> dict[str, Any]:
-    """GET /api/v1/logs — `before` is the pagination cursor (a `<time_ns>.<arrival>.<seq>`
+    """GET /api/v1/logs: `before` is the pagination cursor (a `<time_ns>.<arrival>.<seq>`
     string the server returns in the `next_cursor` field)."""
     p: dict[str, Any] = {"limit": _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT)}
     if q:
@@ -110,7 +110,7 @@ def metrics_query_params(name: str, fn: str, from_ns: Optional[int] = None,
                          by: Optional[list[str]] = None,
                          attributes: Optional[dict[str, str]] = None,
                          semconv: Optional[bool] = None) -> dict[str, Any]:
-    """GET /api/v1/metrics/query — `name` and `fn` are required.
+    """GET /api/v1/metrics/query: `name` and `fn` are required.
 
     `step` is an integer number of nanoseconds (the server parses it with
     `p.int("step")`; a string like "5m" is rejected). `q` is the quantile in
@@ -151,7 +151,7 @@ def metrics_query_params(name: str, fn: str, from_ns: Optional[int] = None,
 def tokens_params(from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                   operation: Optional[str] = None,
                   limit: int = TOKENS_DEFAULT_LIMIT) -> dict[str, Any]:
-    """GET /api/v1/tokens — `operation` is the only filter (the server does not
+    """GET /api/v1/tokens: `operation` is the only filter (the server does not
     accept a `model` parameter; token totals are per-operation)."""
     p: dict[str, Any] = {"limit": _clamp(limit, 1, TOKENS_MAX_LIMIT)}
     if from_ns is not None:
@@ -164,7 +164,7 @@ def tokens_params(from_ns: Optional[int] = None, to_ns: Optional[int] = None,
 
 
 def annotations_request(items: list[dict[str, Any]]) -> dict[str, Any]:
-    """POST /api/v1/annotations — the body is `{"annotations": [Item ...]}`, and
+    """POST /api/v1/annotations: the body is `{"annotations": [Item ...]}`, and
     each Item has per-item `trace_id` (the server's Req/Item structs, verified).
 
     Each item: trace_id, span_id?, name, source?, time_ns?, value?, label?,

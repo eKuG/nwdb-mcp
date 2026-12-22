@@ -1,4 +1,4 @@
-"""Configuration: where to find a running nightswatchDB instance.
+"""Configuration: where to find a running NightsWatchDB instance.
 
 Personal-run defaults are loopback. nwdb has no auth or TLS, so the server
 inherits that: bind loopback, and put it behind a gateway with API keys if it

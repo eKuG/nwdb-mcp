@@ -1,7 +1,7 @@
 """The MCP server: exposes nwdb's query and write surfaces as MCP tools.
 
 Built on the MCP Python SDK 2.4.0, which registers tool handlers via **constructor
-callbacks** (`on_list_tools`, `on_call_tool`) — not decorators.
+callbacks** (`on_list_tools`, `on_call_tool`), not decorators.
 
 Two-tier data plane, deliberately:
   - **typed tools** over the HTTP API for the 90% cases (list, open, search, aggregate)
@@ -168,7 +168,7 @@ def _dict(arguments: dict[str, Any], key: str) -> dict[str, str]:
 
 @_tool(
     "nwdb_status",
-    "Liveness and basic state of the nightswatchDB instance (health + stats).",
+    "Liveness and basic state of the NightsWatchDB instance (health + stats).",
     {"type": "object", "properties": {}},
 )
 def tool_status(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -193,7 +193,7 @@ def tool_status(arguments: dict[str, Any]) -> dict[str, Any]:
 def tool_list_traces(arguments: dict[str, Any]) -> dict[str, Any]:
     b = _backend()
     # Bounded like every list endpoint: 1000 trace summaries (with their
-    # annotations) can far exceed the budget. No cursor — listing has no
+    # annotations) can far exceed the budget. No cursor. Listing has no
     # pagination; the note points at narrower filters instead.
     return _bound(b.list_traces(
         from_ns=_int(arguments, "from"),
@@ -226,7 +226,7 @@ def tool_get_trace(arguments: dict[str, Any]) -> dict[str, Any]:
     mode = _str(arguments, "mode") or "digest"
     # NWDB_MCP_MAX_TOKENS is the SERVER-ENFORCED ceiling (config.py: "server-
     # enforced token budgets"): a caller may ask for a SMALLER budget but must
-    # never raise it — an unclamped max_tokens let a 200-token configuration be
+    # never raise it: an unclamped max_tokens let a 200-token configuration be
     # overridden to multi-thousand-token responses, defeating every other tool's
     # bound. Clamped both ways: >= 1 token, <= the configured maximum.
     cap = _config().max_response_tokens
@@ -334,7 +334,7 @@ def tool_metrics(arguments: dict[str, Any]) -> dict[str, Any]:
         monotonic=_bool(arguments, "monotonic"),
         by=_list(arguments, "by"),
         # The schema declares `attr` as an object; flat `attr.<k>` keys are also
-        # accepted. Both forms must reach the backend — neither may be dropped.
+        # accepted. Both forms must reach the backend; neither may be dropped.
         attributes={**_attrs(arguments, "attr."), **_dict(arguments, "attr")},
     ))
 
@@ -351,7 +351,7 @@ def tool_metrics(arguments: dict[str, Any]) -> dict[str, Any]:
 )
 def tool_tokens(arguments: dict[str, Any]) -> dict[str, Any]:
     b = _backend()
-    # Bounded like every list endpoint (wire: {"models": [...]}); no cursor —
+    # Bounded like every list endpoint (wire: {"models": [...]}); no cursor;
     # aggregate rows are re-queried with a narrower range instead.
     return _bound(b.tokens(
         from_ns=_int(arguments, "from"),
@@ -433,7 +433,7 @@ def _bound(result: Any, item_key: str, cursor_keys: tuple[str, ...] = (),
     (a 1000-row SQL result, one enormous log line). The FINAL serialized
     response is measured with the same serializer the dispatcher uses; if it
     exceeds `max_response_tokens`, items are dropped from the end and the trim
-    is reported honestly — nothing is lost silently, and the caller can re-query
+    is reported honestly: nothing is lost silently, and the caller can re-query
     with a narrower filter.
 
     Cursor repair: the backend's pagination cursor points past EVERY record it
@@ -441,7 +441,7 @@ def _bound(result: Any, item_key: str, cursor_keys: tuple[str, ...] = (),
     undisplayed records. When `cursor_keys`/`record_cursor_field` are given, the
     cursor is recomputed to the LAST SHOWN record's key (paging then continues
     exactly where the display stopped), and it is SYNTHESIZED even when the page
-    carried no cursor at all (the backend's last page) — trimmed records stay
+    carried no cursor at all (the backend's last page): trimmed records stay
     reachable. When nothing was shown the cursor is withheld entirely: a cursor
     that would skip records is never handed out.
     """
@@ -453,7 +453,7 @@ def _bound(result: Any, item_key: str, cursor_keys: tuple[str, ...] = (),
     # Largest prefix that fits (bigger prefixes are always bigger outputs). The
     # search ignores the trim metadata below; the adjust loop then accounts for
     # it (its own digits included) by shaving a few items until the FINAL output
-    # — note included, measured with the dispatcher's serializer — fits.
+    # (note included, measured with the dispatcher's serializer) fits.
     lo, hi = 0, len(items) - 1
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -482,7 +482,7 @@ def _bound(result: Any, item_key: str, cursor_keys: tuple[str, ...] = (),
                 if cursor_value is not None:
                     # Repair AND synthesize: when the backend sent a cursor it
                     # pointed past every record it returned, so keeping it would
-                    # skip the undisplayed ones — replace it with the last SHOWN
+                    # skip the undisplayed ones: replace it with the last SHOWN
                     # record's key. When the page carried NO cursor (the backend's
                     # last page) the trimmed records would otherwise be
                     # unreachable: any valid key pages from exactly where the
@@ -509,7 +509,7 @@ def _bound_metrics(result: Any) -> Any:
     1. Drop trailing groups (binary search for the largest prefix that fits;
        the trim note's own bytes are accounted for by re-measuring).
     2. If even one group overflows the budget, keep that group but show only
-       the MOST RECENT buckets (`values` halved until it fits) — for a metrics
+       the MOST RECENT buckets (`values` halved until it fits): for a metrics
        query the newest data is what an operator asks about. When even that
        cannot fit (a pathological budget), the call RAISES: a failed call is
        never a success, and an {"error": ...} dict would ride back as
@@ -531,7 +531,7 @@ def _bound_metrics(result: Any) -> Any:
             vals = last.get("values") or []
             # Bucket i of a series was measured at from + i*step. Keeping only
             # the tail means the echoed `from` would claim measurements from a
-            # window that was never shown — misrepresenting WHEN the data was
+            # window that was never shown, misrepresenting WHEN the data was
             # taken. Adjust it to the timestamp of the FIRST SHOWN bucket (the
             # API always echoes numeric `from`/`step`; if a reply ever lacks
             # them there is nothing honest to adjust and we leave it alone).
@@ -539,7 +539,7 @@ def _bound_metrics(result: Any) -> Any:
             last["values"] = vals[values_slice]
             # `incompatible` indexes INTO the values array (engine: Vec<Vec<u32>>
             # of bucket indexes). After tail-slicing, buckets before `start`
-            # were dropped and the rest shifted down — stale indexes would
+            # were dropped and the rest shifted down; stale indexes would
             # misidentify which measurements are invalid. Remap into the new
             # coordinate space: drop < start, shift the rest by -start.
             inc = last.get("incompatible")
@@ -598,7 +598,7 @@ def _bound_metrics(result: Any) -> Any:
             return cand
         k //= 2
     # Nothing of the group fits either (pathological budget): a failed call is
-    # never a success — raise, so the dispatcher reports is_error=True. (Returning
+    # never a success: raise, so the dispatcher reports is_error=True. (Returning
     # an {"error": ...} dict here would present the failure as a successful tool
     # call, the exact contract violation this project fixed everywhere else.)
     raise RuntimeError(

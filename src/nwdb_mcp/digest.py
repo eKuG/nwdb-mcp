@@ -5,7 +5,7 @@ a compact digest an agent can reason over without blowing its context:
 
   - one header per span (service, operation, duration, status, error, tokens)
   - the **full conversation** per span: input, output, instructions and tool
-    results, each normalized — never just the first attribute that happens to
+    results, each normalized. It is never just the first attribute that happens to
     match, so an assistant response is never lost behind an input message
   - **distinct content only**: a span whose entire conversation is identical to
     an earlier one is rendered as a reference ("= span 3"), not a repetition.
@@ -36,7 +36,7 @@ from .serialize import dumps as _dumps
 # crates/otlp CONTENT_KEYS and crates/semconv). `tool_arguments` and
 # `tool_definitions` are here deliberately: an earlier revision omitted them, so
 # the digest lost the arguments a tool call was made with and the definitions of
-# the tools that were available — both of which are the first things you need
+# the tools that were available, both of which are the first things you need
 # when debugging an agent that called the wrong tool with the wrong arguments.
 # `input.value`/`output.value` are in the wire's CONTENT_KEYS too: spans using
 # that convention carried their WHOLE conversation under them, and dropping the
@@ -64,7 +64,7 @@ def render_trace(trace: dict[str, Any], mode: str = "digest",
 
     - `offset` pages through **spans**: the renderer includes whole span entries
       until the budget is exhausted and returns `next_offset` when spans remain.
-      The cursor always advances — an empty page never carries a stuck cursor
+      The cursor always advances: an empty page never carries a stuck cursor
       (that would loop forever on a single oversized span).
     - `span_index` (+ `conversation_offset`) drills into **one span**: when a
       single span's conversation alone exceeds the budget, the agent fetches it
@@ -160,7 +160,7 @@ def _assemble(trace: dict[str, Any], spans: list[dict[str, Any]],
 
     Enforcement is on the **final serialized output**, metadata included. Two
     guarantees, because a single oversized span used to produce an empty page
-    with `next_offset == offset` — an infinite loop the agent could never escape:
+    with `next_offset == offset`, an infinite loop the agent could never escape:
 
       1. **The cursor always advances.** If fitting drops every entry, the first
          remaining span is force-included **header-only** (conversation removed),
@@ -168,7 +168,7 @@ def _assemble(trace: dict[str, Any], spans: list[dict[str, Any]],
          into that span with `span_index` + `conversation_offset`.
       2. **No stuck cursor when nothing fits at all.** If even one span header
          cannot fit the budget, `_digest_output` returns an honest "budget too
-         small" note with **no** `next_offset` — there is no page to re-request,
+         small" note with **no** `next_offset`: there is no page to re-request,
          so there is nothing to loop on.
     """
     chosen = _fit_entries(entries, trace, spans, offset, max_tokens)
@@ -208,14 +208,14 @@ def _fit_entries(entries: list[dict[str, Any]], trace: dict[str, Any],
 
     Whole entries are kept; only their conversation text is cut, and only as
     much as is needed. Progress is guaranteed EVERY round: the last entry's
-    conversation characters are strictly halved, or — when there is nothing left
-    to cut — the entry is dropped. There is no iteration limit that can leave an
+    conversation characters are strictly halved, or, when there is nothing left
+    to cut, the entry is dropped. There is no iteration limit that can leave an
     oversized response (an earlier fixed 64-iteration cap returned ~17k tokens
     for a 100-token request, because each round measured one entry against the
     WHOLE budget instead of the remaining room). The fuse below is purely a
     speed guard for pathological traces, and when it trips it degrades HONESTLY:
     everything remaining is dropped and the caller's header-only / no-cursor
-    paths take over — the output either fits or says it cannot.
+    paths take over: the output either fits or says it cannot.
     """
     # Work on a shallow copy so the caller's entries are not mutated in place.
     chosen = [dict(e) for e in entries]
@@ -233,7 +233,7 @@ def _fit_entries(entries: list[dict[str, Any]], trace: dict[str, Any],
             break
         if guard >= 4096:
             # Speed fuse: drop the rest; _assemble then emits a forced header-only
-            # page or an honest "budget too small" note — never an oversized one.
+            # page or an honest "budget too small" note, never an oversized one.
             chosen = []
             break
         guard += 1
@@ -248,7 +248,7 @@ def _fit_entries(entries: list[dict[str, Any]], trace: dict[str, Any],
         cut = _cut_to_chars(last["conversation"], cur // 2)
         if _chars(cut) >= cur:
             # The cut made NO progress (impossible with the current _cut_to_chars,
-            # which never exceeds its budget — but the loop must not DEPEND on
+            # which never exceeds its budget, but the loop must not DEPEND on
             # that). Drop the entry: progress is guaranteed either way.
             chosen = chosen[:-1]
             continue
@@ -271,7 +271,7 @@ def _cut_to_chars(conv: dict[str, Any], budget: int) -> dict[str, Any]:
     The result NEVER exceeds `budget` characters: the truncation marker is
     appended only when it fits; below that the field gets a raw cut. (An earlier
     version always appended the 13-char marker even for room < 13, so a
-    conversation halved past that point re-emitted the SAME size every round —
+    conversation halved past that point re-emitted the SAME size every round,
     zero progress, the shrink loop burned its fuse and returned one header.)
     """
     out: dict[str, Any] = {}
@@ -293,7 +293,7 @@ def _cut_to_chars(conv: dict[str, Any], budget: int) -> dict[str, Any]:
                 out[field] = value[:content] + marker
             else:
                 # No room for a marker plus any content: raw cut, still within
-                # the budget. Output size is monotone in `budget` — halving
+                # the budget. Output size is monotone in `budget`: halving
                 # always shrinks, so the shrink loop cannot stall.
                 out[field] = value[:room]
             used = budget
@@ -307,7 +307,7 @@ def _digest_output(trace: dict[str, Any], spans: list[dict[str, Any]],
 
     `next_offset` is emitted **only when something was shown**, so the cursor
     always moves forward. When nothing fit (the budget is below even one span
-    header), the response carries an honest note and **no** cursor — there is no
+    header), the response carries an honest note and **no** cursor: there is no
     page to re-request, so an oversized span cannot trap the agent in a loop.
     """
     out: dict[str, Any] = _envelope(trace, spans, chosen, offset)
@@ -355,7 +355,7 @@ def _assemble_full(trace: dict[str, Any], spans: list[dict[str, Any]],
                    max_tokens: int) -> dict[str, Any]:
     """Same shrink-to-fit pagination, but the entries are raw spans.
 
-    Trace-level annotations ride along in full mode and are FIXED overhead — no
+    Trace-level annotations ride along in full mode and are FIXED overhead: no
     amount of span dropping shrinks them. FULL MODE'S JOB IS SPANS: so the
     shrink loop runs annotation-free (it finds the most spans that fit), and
     annotations are re-added afterwards ONLY when they still fit alongside those
@@ -363,9 +363,9 @@ def _assemble_full(trace: dict[str, Any], spans: list[dict[str, Any]],
 
       - annotations fit with the shown spans → included (the classic happy path);
       - they don't → omitted with an honest note; the spans stay (fewer spans +
-        annotations would fit, but raw data beats metadata — the agent pages on);
+        annotations would fit, but raw data beats metadata; the agent pages on);
       - not even one span fits → annotations are included when THEY fit (they
-        block nothing) else omitted with a note; the round-3 too-small
+        block nothing) else omitted with a note; the too-small
         degradation (note, no cursor, no content) then stands.
     """
     annotations = trace.get("annotations") or None
@@ -389,7 +389,7 @@ def _assemble_full(trace: dict[str, Any], spans: list[dict[str, Any]],
                       + str(max_tokens) + "-token budget"
                       + ("" if chosen else " even with zero spans shown") + ".")
         # 3. The note IS part of the page, so re-shrink measuring candidates
-        #    WITH it baked in — appending it after the shrink loop let the
+        #    WITH it baked in: appending it after the shrink loop let the
         #    final page slip past the ceiling (reproduced: 337 vs a 315-token
         #    budget). Spans still beat annotations; on the annotation-free page
         #    the ceiling is truth, so the note earns its tokens the same way
@@ -445,7 +445,7 @@ def _full_output(trace: dict[str, Any], spans: list[dict[str, Any]],
         )
     if note_extra:
         # No note yet when nothing was dropped (truncated=False): the omission
-        # note then stands alone, matching the round-6 behavior.
+        # note then stands alone.
         out["note"] = ((out["note"] + " " + note_extra) if out.get("note")
                        else note_extra)
     return _attach_budget(out, max_tokens, truncated)
@@ -476,7 +476,7 @@ def _render_single_span(trace: dict[str, Any], spans: list[dict[str, Any]],
         raise ValueError(
             "span_index out of range: " + str(span_index) + " (this trace has "
             + str(len(spans)) + " span(s); call nwdb_get_trace without span_index "
-            "to list spans — each entry carries its idx for drilling in)")
+            "to list spans; each entry carries its idx for drilling in)")
 
     span = spans[span_index]
     conversation = _span_conversation(span)
@@ -496,7 +496,7 @@ def _render_single_span(trace: dict[str, Any], spans: list[dict[str, Any]],
     chunk = text[start:]
 
     def build(chunk_text: str) -> dict[str, Any]:
-        """The COMPLETE response for a chunk — note and budget metadata included,
+        """The COMPLETE response for a chunk, note and budget metadata included,
         so the budget is measured against what the agent actually receives."""
         shown_end = start + len(chunk_text)
         out: dict[str, Any] = {
@@ -537,7 +537,7 @@ def _render_single_span(trace: dict[str, Any], spans: list[dict[str, Any]],
     def too_small(from_offset: int) -> dict[str, Any]:
         """Honest note, NO cursor: there is no fragment to re-request, so no
         loop is possible. An empty chunk carrying the UNCHANGED cursor would be
-        an infinite loop — the agent re-requests the same offset forever."""
+        an infinite loop: the agent re-requests the same offset forever."""
         out = build("")
         sp = out["span"]
         for key in ("conversation", "conversation_next_offset"):
@@ -600,7 +600,7 @@ def _envelope(trace: dict[str, Any], spans: list[dict[str, Any]],
 def _span_conversation(span: dict[str, Any]) -> dict[str, str]:
     """The span's full conversation: input, output, instructions, tool results.
 
-    Every content-bearing attribute is read and normalized — never just the
+    Every content-bearing attribute is read and normalized. It is never just the
     first one that happens to be present, so an assistant response is never
     lost behind an input message.
     """
@@ -663,7 +663,7 @@ def _render_list(value: list) -> str:
 
     EMBEDDED tool-call metadata is never dropped: an assistant message routinely
     carries text AND `tool_calls` (name + arguments), and a tool-result message
-    carries the tool's `name` — the first things worth seeing when debugging an
+    carries the tool's `name`, the first things worth seeing when debugging an
     agent run. When content exists these ride along as `[...]` annotations; when
     no content field exists the whole item falls back to JSON (nothing lost).
     """
@@ -680,7 +680,7 @@ def _render_list(value: list) -> str:
             extras = _message_extras(item)
             if not content:
                 # No content field: the JSON fallback already includes any
-                # tool_calls/name — don't duplicate them as annotations.
+                # tool_calls/name, so don't duplicate them as annotations.
                 dumped = json.dumps(item, ensure_ascii=False)
                 parts.append(f"{role}: {dumped}" if role else dumped)
                 continue
@@ -696,19 +696,19 @@ def _render_list(value: list) -> str:
 def _message_extras(item: dict) -> list[str]:
     """Embedded tool-call metadata of one message, rendered readably.
 
-    Handles the OpenAI-style shape (`tool_calls: [{id, function: {name,
+    Handles the chat-completions shape (`tool_calls: [{id, function: {name,
     arguments}}]`) and flat variants (`{name, arguments}` or a bare `name` on
     tool messages).
 
     Call ids are part of the payload: one assistant message routinely makes
     PARALLEL tool calls, and only an id can reliably map a result back to its
     call. Calls therefore render as `name(args)#<id>`, and a tool result carries
-    its `tool_call_id` — the SAME string on both sides, so results match calls.
+    its `tool_call_id`, the SAME string on both sides, so results match calls.
     """
     extras: list[str] = []
     if item.get("name"):
         extras.append("tool=" + str(item["name"]))
-    # Correlate a tool result with the call it answers (OpenAI spells it
+    # Correlate a tool result with the call it answers (chat-completions spells it
     # `tool_call_id`; other instrumentations use `call_id`/`tool_use_id`).
     for key in ("tool_call_id", "call_id", "tool_use_id"):
         if item.get(key):
@@ -727,8 +727,8 @@ def _message_extras(item: dict) -> list[str]:
                     if args is not None:
                         text += "(" + (args if isinstance(args, str)
                                        else _stringify(args)) + ")"
-                    # The call id ties parallel calls to their results — never
-                    # dropped (OpenAI nests it on c; flat variants may alias).
+                    # The call id ties parallel calls to their results. It is never
+                    # dropped (chat-completions nests it on c; flat variants may alias).
                     cid = c.get("id") or fn.get("id") or c.get("call_id")
                     if cid:
                         text += "#" + str(cid)
@@ -879,7 +879,7 @@ def _estimate_tokens(value: Any) -> int:
 
     Non-strings are serialized with the SAME serializer the MCP dispatcher uses
     (`serialize.dumps`), so the estimate reflects the exact bytes that will be
-    sent to the agent — not a dict's key count, and not a different escaping.
+    sent to the agent, not a dict's key count, and not a different escaping.
     """
     if not isinstance(value, str):
         value = _dumps(value)

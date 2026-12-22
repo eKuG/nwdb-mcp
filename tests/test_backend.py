@@ -45,6 +45,6 @@ def test_annotate_rejection_error_text_is_reported(monkeypatch):
 
 def test_annotate_malformed_body_is_passed_through(monkeypatch):
     """A body without the rejected field (a future API change) is not mistaken
-    for success/failure — it is returned as-is."""
+    for success/failure: it is returned as-is."""
     b = _backend_returning(monkeypatch, {"ok": True})
     assert b.annotate("t1") == {"ok": True}

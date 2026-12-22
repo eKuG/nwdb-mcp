@@ -1,7 +1,7 @@
 """A PostgreSQL wire client for nwdb's read-only SQL endpoint.
 
 nwdb's PG wire serves the SQL core over TCP (port 4322). This module uses
-`pg8000` (a pure-Python PostgreSQL driver, declared in pyproject.toml) — no
+`pg8000` (a pure-Python PostgreSQL driver, declared in pyproject.toml). There is no
 hand-rolled wire protocol, no fallback. Read-only by construction: we never emit
 DDL/DML, and nwdb's PG wire is read-only anyway.
 """
@@ -20,8 +20,8 @@ DEFAULT_TIMEOUT = 30.0
 
 # The SQL row cap, in parity with the HTTP API's MAX_LIMIT: a `SELECT *` over a
 # wide table must not pull the whole store through the MCP server. The limit is
-# applied SERVER-SIDE (the statement is wrapped in a subquery with LIMIT) — see
-# `_row_limited` — so neither the engine's work nor the wire transfer is bounded
+# applied SERVER-SIDE (the statement is wrapped in a subquery with LIMIT), see
+# `_row_limited`, so neither the engine's work nor the wire transfer is bounded
 # only by what we discard afterwards. pg8000 buffers whatever the server sends,
 # so a client-side-only cap would NOT have bounded memory; the wrap does.
 SQL_MAX_ROWS = 1000
@@ -38,7 +38,7 @@ def run(dsn: str, query: str, timeout: float = DEFAULT_TIMEOUT,
     At most `max_rows` rows are returned; when the result held more, the reply
     carries `truncated: true` and an honest note instead of pretending the page
     was complete. Rows are capped at the SOURCE (server-side LIMIT for
-    SELECT/WITH, fetchmany for everything else) — never by loading everything
+    SELECT/WITH, fetchmany for everything else), never by loading everything
     and dropping it afterwards. Exactly ONE statement per call: multiple
     statements cannot be row-limited (a subquery holds one statement), so they
     are rejected with a clear error rather than passed through uncapped.
@@ -78,7 +78,7 @@ def _row_limited(query: str, max_rows: int) -> str:
     semantics (the outer LIMIT only caps what is returned). Comments riding
     along inside the statement are kept verbatim (verified: comment-led and
     comment-internal wraps execute); trivia trailing the LAST terminator does
-    not — a `;` inside the subquery would be a syntax error (verified).
+    not: a `;` inside the subquery would be a syntax error (verified).
     """
     body, head = _scan_statement(query)
     if body is None or not _WRAPPABLE.match(head):
@@ -90,36 +90,36 @@ def _row_limited(query: str, max_rows: int) -> str:
 
 
 # SELECT/WITH at a word boundary (SELECTED is not SELECT; SELECT*FROM is), or
-# a parenthesized select — all three are row scans nwdb accepts.
+# a parenthesized select: all three are row scans nwdb accepts.
 _WRAPPABLE = re.compile(r"\A(?:SELECT\b|WITH\b|\()", re.IGNORECASE)
 
-# A dollar-quote opener: $$…$$ or $tag$…$tag$ (nwdb supports both — verified).
+# A dollar-quote opener: $$…$$ or $tag$…$tag$ (nwdb supports both; verified).
 _DOLLAR_TAG = re.compile(r"\$\w*\$")
 
 
 def _scan_statement(query: str) -> tuple[Optional[str], str]:
-    """Parse `query` into one wrappable statement — or say why there is none.
+    """Parse `query` into one wrappable statement, or say why there is none.
 
     Returns `(body, head)`, or `(None, "")` when the text holds no statement
-    content at all (comments/semicolons only — nothing to limit; the server
+    content at all (comments/semicolons only: nothing to limit; the server
     rejects such input and wrapping would only add confusion).
 
     `body` is the statement with empty-statement semicolons removed (nwdb
-    accepts a LEADING `;` and trailing `;;` — verified, and the head check must
+    accepts a LEADING `;` and trailing `;;` (verified), and the head check must
     not be fooled by either) and with the trailing `;` + trivia dropped. Leading
     comments ride inside `body` verbatim. `head` is the first real token of the
     statement (all trivia skipped), for the SELECT/WITH check.
 
     Raises `ValueError` on MULTIPLE statements: nwdb accepts them (verified),
     but a subquery cannot hold two statements, and passing such input through
-    unwrapped would bypass the row cap entirely — the caller must split them.
+    unwrapped would bypass the row cap entirely: the caller must split them.
 
     The scan is one forward pass tracking what the wire actually implements
     (every form probed live against nwdb): `--` line comments, NESTED `/* */`
     block comments, `'…'` strings with `''` doubling (plus backslash escapes in
     `E'…'`, which nwdb supports while plain strings keep `\\` literal), `"…"`
     identifiers, and `$tag$…$tag$` dollar quotes. A `;` inside any of these is
-    NOT a terminator — which is what made both the old ends-with(";") strip and
+    NOT a terminator, which is what made both the old ends-with(";") strip and
     the first-word head check bypassable.
     """
     segs: list[tuple[int, int, int]] = []  # (start, end, first_content_pos|-1)
@@ -208,7 +208,7 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
     if len(content) > 1:
         raise ValueError(
             "nwdb_sql received " + str(len(content))
-            + " statements in one query; the row limit wraps a single statement — "
+            + " statements in one query; the row limit wraps a single statement; "
               "send them as separate calls")
     if not content:
         return None, ""
@@ -218,7 +218,7 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
 
 def _is_e_string(query: str, quote_at: int) -> bool:
     """True if the `'` at `quote_at` opens an E'' string (backslash escapes
-    active — verified: nwdb runs `E'a\\'b'` as `a'b` while a plain string keeps
+    active; verified: nwdb runs `E'a\\'b'` as `a'b` while a plain string keeps
     the backslash literal). The E must not be glued to a longer identifier."""
     j = quote_at - 1
     if j < 0 or query[j] not in "Ee":

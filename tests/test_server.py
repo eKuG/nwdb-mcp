@@ -12,7 +12,7 @@ from nwdb_mcp import server
 
 
 def test_server_builds():
-    """The server constructs without crashing (the review's critical finding)."""
+    """The server constructs without crashing."""
     s = server.build_server()
     assert s is not None
     assert s.name == "nwdb-mcp"
@@ -86,12 +86,12 @@ async def test_on_call_tool_dispatches_and_returns_text():
     assert parsed["ok"] is True
 
 
-# ---- finding #2: one serializer, config-backed budgets, bounded sql/logs --------------
+# ---- one serializer, config-backed budgets, bounded sql/logs --------------
 
 def test_dispatcher_and_estimator_share_one_serialization():
     """The bytes the dispatcher sends are the bytes the estimator measures:
     non-ASCII must not be escaped on the wire while measured unescaped (or the
-    reverse) — both go through serialize.dumps."""
+    reverse): both go through serialize.dumps."""
     from nwdb_mcp import serialize, digest
     result = {"text": "héllo wörld 你好", "n": 1}
     wire = serialize.dumps(result)
@@ -100,7 +100,7 @@ def test_dispatcher_and_estimator_share_one_serialization():
 
 
 def test_max_response_tokens_comes_from_env(monkeypatch):
-    """NWDB_MCP_MAX_TOKENS is the default budget — not a hardcoded constant."""
+    """NWDB_MCP_MAX_TOKENS is the default budget, not a hardcoded constant."""
     from nwdb_mcp.config import load
     monkeypatch.setenv("NWDB_MCP_MAX_TOKENS", "777")
     assert load().max_response_tokens == 777
@@ -133,7 +133,7 @@ def test_sql_and_logs_responses_are_bounded(monkeypatch):
         assert server.tool_sql({"query": "SELECT 1"}) == small
 
         # Logs: trimmed to the budget, and the cursor is RECOMPUTED to the last
-        # SHOWN record's key — the backend's `next` points past every record it
+        # SHOWN record's key: the backend's `next` points past every record it
         # returned, so keeping it verbatim after a trim would silently skip the
         # undisplayed ones. Nothing shown → no cursor (never one that skips).
         # Newest first: record i carries the key of index 49-i, and the page's
@@ -178,7 +178,7 @@ def test_sql_and_logs_responses_are_bounded(monkeypatch):
 
 def test_metrics_responses_are_bounded(monkeypatch):
     """The metrics reply nests its payload (groups × time-bucket values) and was
-    previously returned UNBOUNDED — a fine step over many series could return
+    previously returned UNBOUNDED, a fine step over many series could return
     more than any budget allows. Trimming is honest and always bounded."""
     import fake_backend
     from nwdb_mcp import serialize
@@ -221,7 +221,7 @@ def test_metrics_responses_are_bounded(monkeypatch):
         assert 0 < len(vals) < 20000
         assert vals[-1] == 1999.9  # the most recent bucket survives
         # Timestamps: kept buckets were measured at from + i*step, so the echoed
-        # `from` must mark the FIRST SHOWN bucket — not the requested window
+        # `from` must mark the FIRST SHOWN bucket, not the requested window
         # start, which would misrepresent when the shown measurements happened.
         step, orig_from = 60_000_000_000, 1_700_000_000_000_000_000
         fake.metrics_response = {
@@ -247,8 +247,8 @@ def test_metrics_responses_are_bounded(monkeypatch):
 
 
 def test_list_search_tokens_are_bounded(monkeypatch):
-    """Round-7: nwdb_list_traces, nwdb_search and nwdb_tokens returned the
-    backend payload UNBOUNDED — a 1000-trace listing (summaries + annotations),
+    """Nwdb_list_traces, nwdb_search and nwdb_tokens returned the
+    backend payload UNBOUNDED, a 1000-trace listing (summaries + annotations),
     a broad search, or an aggregate over many models can far exceed the budget.
     All three must trim honestly like the logs and SQL pages."""
     import fake_backend
@@ -284,7 +284,7 @@ def test_list_search_tokens_are_bounded(monkeypatch):
         assert out["searched_through_lsn"] == 42
 
         # nwdb_tokens -> {"models": [...]}
-        big_model = {"model": "gpt-" + "x" * 40, "count": 99,
+        big_model = {"model": "big-" + "x" * 40, "count": 99,
                      "input_tokens": 123456, "output_tokens": 654321}
         fake.tokens = lambda **kw: {"models": [dict(big_model) for _ in range(500)]}
         out = server.tool_tokens({})
@@ -304,9 +304,9 @@ def test_list_search_tokens_are_bounded(monkeypatch):
 def test_metrics_tail_slice_remaps_incompatible_indexes(monkeypatch):
     """`incompatible` holds bucket indexes INTO values (engine Vec<Vec<u32>>).
     Tail-slicing drops the leading buckets, so indexes below the slice start
-    are gone and the rest shift — passing them through stale would misidentify
+    are gone and the rest shift; passing them through stale would misidentify
     which measurements are invalid. They must be remapped into the shown
-    coordinate space (round-7 finding #1)."""
+    coordinate space."""
     import fake_backend
     from nwdb_mcp import serialize
 
@@ -344,8 +344,8 @@ def test_metrics_tail_slice_remaps_incompatible_indexes(monkeypatch):
 
 
 def test_get_trace_max_tokens_is_capped_by_server_config(monkeypatch):
-    """Round-9: NWDB_MCP_MAX_TOKENS is the SERVER-ENFORCED ceiling, but
-    tool_get_trace let the caller's `max_tokens` argument override it — a 200-
+    """NWDB_MCP_MAX_TOKENS is the SERVER-ENFORCED ceiling, but
+    tool_get_trace let the caller's `max_tokens` argument override it: a 200-
     token configuration came back at 5,107 estimated tokens when the caller
     asked for more. A smaller budget is honored; a larger one is clamped."""
     import fake_backend
@@ -381,7 +381,7 @@ def test_get_trace_max_tokens_is_capped_by_server_config(monkeypatch):
 
 def test_metrics_pathological_budget_raises_is_error(monkeypatch):
     """When not even one bucket fits, the failure must be a FAILURE: the handler
-    raises so the dispatcher reports isError=True — an {"error": ...} dict would
+    raises so the dispatcher reports isError=True: an {"error": ...} dict would
     ride back as a successful tool call (isError=False), never an oversized
     payload, and never a crash-less silent success."""
     import fake_backend
@@ -404,11 +404,11 @@ def test_metrics_pathological_budget_raises_is_error(monkeypatch):
         server._b = None
 
 
-# ---- finding #3: metrics q and attr filters must reach the backend ---------------------
+# ---- metrics q and attr filters must reach the backend ---------------------
 
 def test_metrics_forwards_q_and_attr_filters():
     """fn=quantile needs `q`, and the schema's object-valued `attr` must both
-    reach the backend — previously q was dropped entirely and attr filters were
+    reach the backend: previously q was dropped entirely and attr filters were
     silently discarded because only flat `attr.<k>` keys were read."""
     import fake_backend
 

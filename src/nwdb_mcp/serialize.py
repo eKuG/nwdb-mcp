@@ -1,6 +1,6 @@
 """The one JSON serializer the server speaks with.
 
-Two places measure and emit responses — the MCP dispatcher (TextContent) and
+Two places measure and emit responses: the MCP dispatcher (TextContent) and
 the digest's token estimator. If they serialize differently, the estimate lies:
 `json.dumps` escapes non-ASCII to \\uXXXX by default, so a response full of
 non-English text serializes far longer on the wire than an estimator that used

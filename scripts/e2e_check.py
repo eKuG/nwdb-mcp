@@ -4,7 +4,7 @@ drive its tools against a live nwdb instance.
 Used by `docker compose run --rm mcp-test` (the server itself is stdio-only, so
 this script stands in for an MCP client). Deliberately dependency-light: only
 the mcp SDK and stdlib, both already in the image. Exits non-zero on any
-failure — a silent pass is how broken stacks look healthy.
+failure: a silent pass is how broken stacks look healthy.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from mcp import ClientSession
 from mcp.client.stdio import stdio_client, StdioServerParameters
 
 # The MCP SDK gives the spawned server only a safe-default env (PATH, HOME, ...)
-# plus whatever we pass here — it does NOT inherit the full parent environment.
+# plus whatever we pass here; it does NOT inherit the full parent environment.
 # Without forwarding these, the server silently falls back to its loopback
 # defaults and, inside the mcp-test container (where nothing listens on
 # 127.0.0.1:4320), every call fails with "Connection refused".
@@ -41,14 +41,14 @@ async def call(session: ClientSession, tool: str, arguments: dict) -> dict:
 async def main() -> None:
     # Fail fast on a missing address, with the cause named. The MCP SDK passes
     # the spawned server ONLY these forwarded vars; if they are absent here the
-    # server silently falls back to its 127.0.0.1 defaults and — inside the
-    # mcp-test container, where nothing listens on loopback — every call dies
+    # server silently falls back to its 127.0.0.1 defaults and (inside the
+    # mcp-test container, where nothing listens on loopback) every call dies
     # with a puzzling "Connection refused". Better to stop now and say why.
     missing = [k for k in ("NWDB_API_ADDR", "NWDB_PG_ADDR") if k not in os.environ]
     if missing:
         raise SystemExit(
             "e2e_check: missing required environment: " + ", ".join(missing)
-            + ". Point them at a running nightswatchDB (e.g. NWDB_API_ADDR="
+            + ". Point them at a running NightsWatchDB (e.g. NWDB_API_ADDR="
               "127.0.0.1:4320 NWDB_PG_ADDR=127.0.0.1:4322), or run via "
               "`docker compose run --rm mcp-test`, which sets them. Without "
               "them the server would silently use loopback defaults and this "
