@@ -10,8 +10,10 @@ from nwdb_mcp import digest
 
 
 def _size(out):
-    """The actual size of the response, in the estimator's unit."""
-    return len(json.dumps(out, default=str, ensure_ascii=False)) // 4
+    """The actual size of the response, in the estimator's unit. The unit is
+    WIRE cost: the dispatcher ships every result twice (text block + structured
+    content), so one JSON copy is half the real cost (round-12 #12)."""
+    return 2 * (len(json.dumps(out, default=str, ensure_ascii=False)) // 4)
 
 
 def test_digest_reads_input_and_output():
@@ -235,11 +237,11 @@ def test_budget_is_enforced_on_the_final_output():
                       "start_ns": i, "end_ns": i + 1,
                       "attributes": {"gen_ai.input.messages": "x" * 500}})
     trace = {"trace_id": "abc", "spans": spans}
-    out = digest.render_trace(trace, mode="digest", max_tokens=100)
+    out = digest.render_trace(trace, mode="digest", max_tokens=200)
     # The reported estimate matches the actual size (fixed point).
     assert out["_budget"]["approx_tokens"] == _size(out)
     # The final response is at or under the budget.
-    assert _size(out) <= 100
+    assert _size(out) <= 200
     assert out["_budget"]["truncated"] is True
     # No conversation bodies came back (they were dropped to fit).
     for s in out["spans"]:
@@ -260,8 +262,8 @@ def test_no_iteration_cap_can_return_oversized_output():
                                  "gen_ai.output.messages": "r" * 400}}
                  for i in range(n_spans)]
         trace = {"trace_id": "abc", "spans": spans}
-        out = digest.render_trace(trace, mode="digest", max_tokens=100)
-        assert _size(out) <= 100, (
+        out = digest.render_trace(trace, mode="digest", max_tokens=200)
+        assert _size(out) <= 200, (
             f"{n_spans} spans x 100-token budget came back at {_size(out)} tokens")
         assert out["_budget"]["approx_tokens"] == _size(out)
 
@@ -309,6 +311,28 @@ def test_digest_with_many_spans_and_small_budget_is_fast():
     assert out.get("_budget", {}).get("approx_tokens") is not None
 
 
+def test_four_hundred_span_digest_is_fast_and_does_not_collapse():
+    """Round-12 #13: the halving shrink loop (cut the tail, re-measure the WHOLE
+    output) was quadratic in page size: a 400-span trace took ~20 s and then the
+    speed fuse dropped the page to a single header even though the budget fit
+    many entries. The binary-search fit must be prompt AND show what fits."""
+    import time as _time
+    spans = [{"span_id": f"s{i}", "service_name": "svc", "name": f"op{i}",
+              "start_ns": i, "end_ns": i + 1,
+              "attributes": {"gen_ai.input.messages": f"prompt {i} " + "q" * 200,
+                             "gen_ai.output.messages": "r" * 100}}
+             for i in range(400)]
+    trace = {"trace_id": "abc", "spans": spans}
+    t0 = _time.time()
+    out = digest.render_trace(trace, mode="digest", max_tokens=4000)
+    elapsed = _time.time() - t0
+    assert elapsed < 2.0, f"400-span digest took {elapsed:.1f}s (quadratic regression)"
+    assert _size(out) <= 4000
+    assert out.get("returned_spans", 0) >= 5, (
+        "the page collapsed to a header though the budget fit several entries")
+    assert out.get("next_offset") == out["returned_spans"]  # cursor still walkable
+
+
 def test_budget_pagination_lets_the_agent_fetch_more():
     """When the budget can't fit every span, the response paginates."""
     spans = []
@@ -333,8 +357,8 @@ def test_full_mode_paginates_too():
                       "start_ns": i, "end_ns": i + 1,
                       "attributes": {"gen_ai.input.messages": "z" * 500}})
     trace = {"trace_id": "abc", "spans": spans}
-    out = digest.render_trace(trace, mode="full", max_tokens=100)
-    assert _size(out) <= 100
+    out = digest.render_trace(trace, mode="full", max_tokens=200)
+    assert _size(out) <= 200
     assert out["_budget"]["truncated"] is True
 
 
@@ -349,12 +373,15 @@ def test_full_mode_annotations_cannot_blow_the_budget():
              for i in range(50)]
     trace = {"trace_id": "abc", "spans": spans,
              "annotations": [{"comment": "x" * 2000} for _ in range(5)]}
-    out = digest.render_trace(trace, mode="full", max_tokens=100)
+    out = digest.render_trace(trace, mode="full", max_tokens=200)
     assert "annotations" not in out
     assert out.get("returned_spans") == 0          # no content fits at all
     assert "next_offset" not in out                # nothing shown → no cursor
     assert "annotations omitted" in out.get("note", "")
-    assert _size(out) <= 150, f"note-only response came back at {_size(out)}"
+    # Tiny budgets: the honest note is the floor, so only a slight overrun is
+    # tolerated there (same 1.5x ratio as the original single-copy calibration;
+    # rescaled for the wire unit, round-12 #12).
+    assert _size(out) <= 300, f"note-only response came back at {_size(out)}"
 
 
 def test_full_mode_annotations_do_not_eject_every_span():
@@ -416,12 +443,13 @@ def test_full_mode_moderate_annotations_never_block_spans():
              for i in range(10)]
     trace = {"trace_id": "abc", "spans": spans,
              "annotations": [{"comment": "y" * 600}]}
-    # Calibrated: annotations-only ≈ 250 tokens, one span ≈ 185, both ≈ 343.
-    out = digest.render_trace(trace, mode="full", max_tokens=250)
+    # Calibrated on the wire scale: annotations-only ≈ 500 tokens, one span
+    # ≈ 370, both ≈ 686.
+    out = digest.render_trace(trace, mode="full", max_tokens=500)
     assert out.get("returned_spans", 0) >= 1, "moderate annotations blocked all spans"
     assert "annotations" not in out
     assert "annotations omitted" in out.get("note", "")
-    assert _size(out) <= 250, f"response came back at {_size(out)} tokens"
+    assert _size(out) <= 500, f"response came back at {_size(out)} tokens"
     # The cursor stays walkable so the agent can page for the rest.
     assert out.get("next_offset") == out["returned_spans"]
 
@@ -439,9 +467,9 @@ def test_full_mode_omission_note_is_measured_not_appended_afterwards():
              for i in range(10)]
     trace = {"trace_id": "abc", "spans": spans,
              "annotations": [{"comment": "y" * 600}]}
-    # Budgets the old append-after-measure path OVERFLOWED (verified against it:
-    # 300 → 2 spans at 310; 400 → 3 spans at 417).
-    for budget in (300, 400):
+    # Budgets the old append-after-measure path OVERFLOWED (verified against it,
+    # rescaled to the wire unit: 600/800 sit where 300/400 sat before).
+    for budget in (600, 800):
         out = digest.render_trace(trace, mode="full", max_tokens=budget)
         assert out.get("returned_spans", 0) >= 1, "the note evicted every span"
         assert _size(out) <= budget, f"budget={budget}: came back at {_size(out)}"
@@ -450,8 +478,8 @@ def test_full_mode_omission_note_is_measured_not_appended_afterwards():
         assert out.get("next_offset") == out["returned_spans"]
 
     # Sweep the whole transition zone: once any span is shown, the page with its
-    # note must fit (the empty-page degradation is a separate case).
-    for budget in range(240, 460, 5):
+    # note must fit (the round-3/empty-page degradation is a separate case).
+    for budget in range(480, 920, 5):
         out = digest.render_trace(trace, mode="full", max_tokens=budget)
         assert _size(out) <= budget, f"budget={budget}: came back at {_size(out)}"
 
@@ -532,8 +560,10 @@ def test_huge_span_page_advances_instead_of_looping():
     the span comes back as a marked truncated portion (or, if not even that fits,
     header-only with a drill-in pointer), never an empty page with a stuck cursor."""
     trace = _huge_span_trace()
-    out = digest.render_trace(trace, mode="digest", max_tokens=300)
-    assert _size(out) <= 300
+    # 600 on the wire scale: far below one whole conversation, still above a
+    # truncated portion (or a header-only entry).
+    out = digest.render_trace(trace, mode="digest", max_tokens=600)
+    assert _size(out) <= 600
     assert out["returned_spans"] == 1
     assert out.get("next_offset", 0) > 0, "the cursor must advance past the huge span"
     entry = out["spans"][0]
@@ -707,3 +737,113 @@ def test_full_mode_includes_trace_level_annotations():
              "annotations": [{"name": "common", "value": 5, "comment": "good"}]}
     out = digest.render_trace(trace, mode="full")
     assert out["annotations"] == trace["annotations"]
+
+
+# ---- round-12 #4: what the digest used to hide -----------------------------------
+
+def test_digest_shows_event_names():
+    """Events are how instrumentation signals exceptions and tool failures
+    inside a span; the digest used to drop them, making errored spans look
+    silent. Names ride in the entry header (bodies stay in full mode)."""
+    trace = {"trace_id": "abc", "spans": [
+        {"span_id": "s0", "service_name": "agent", "name": "tool",
+         "start_ns": 0, "end_ns": 1,
+         "attributes": {"gen_ai.tool.name": "fetch"},
+         "events": [{"time_ns": 0, "name": "exception",
+                     "attributes": {"exception.type": "TimeoutError"}},
+                    {"time_ns": 1, "name": "retry"}]},
+    ]}
+    out = digest.render_trace(trace, mode="digest")
+    assert out["spans"][0]["events"] == ["exception", "retry"]
+
+
+def test_digest_event_names_are_capped():
+    """A pathological event list cannot blow the header; the excess is counted."""
+    spans = [{"span_id": "s0", "service_name": "svc", "name": "op",
+              "events": [{"name": "e" + str(i)} for i in range(50)]}]
+    out = digest.render_trace({"trace_id": "abc", "spans": spans}, mode="digest")
+    names = out["spans"][0]["events"]
+    assert len(names) == digest._MAX_EVENT_NAMES + 1  # cap + the "+N more" line
+    assert "more" in names[-1]
+
+
+def test_digest_reads_flattened_gen_ai_conversation_keys():
+    """The flattened OTel GenAI convention (gen_ai.prompt.0.role/.content,
+    gen_ai.completion.N.content) rendered spans content-free under the
+    exact-match key lookup; the digest must rebuild those conversations."""
+    trace = {"trace_id": "abc", "spans": [
+        {"span_id": "s0", "service_name": "agent", "name": "llm",
+         "start_ns": 0, "end_ns": 1,
+         "attributes": {
+             "gen_ai.prompt.0.role": "user",
+             "gen_ai.prompt.0.content": "what is 2 + 2",
+             "gen_ai.completion.0.role": "assistant",
+             "gen_ai.completion.0.content": "4",
+         }},
+    ]}
+    out = digest.render_trace(trace, mode="digest")
+    conv = out["spans"][0]["conversation"]
+    assert conv["input"] == "user: what is 2 + 2"
+    assert conv["output"] == "assistant: 4"
+
+
+def test_digest_reads_flattened_llm_message_keys():
+    """The newer llm.input_messages.N.message.* convention (with the message.
+    prefix) is rebuilt the same way as the gen_ai.* flattened keys."""
+    trace = {"trace_id": "abc", "spans": [
+        {"span_id": "s0", "service_name": "agent", "name": "llm",
+         "start_ns": 0, "end_ns": 1,
+         "attributes": {
+             "llm.input_messages.0.message.role": "user",
+             "llm.input_messages.0.message.content": "hello there",
+             "llm.output_messages.0.message.role": "assistant",
+             "llm.output_messages.0.message.content": "hi!",
+         }},
+    ]}
+    out = digest.render_trace(trace, mode="digest")
+    conv = out["spans"][0]["conversation"]
+    assert conv["input"] == "user: hello there"
+    assert conv["output"] == "assistant: hi!"
+
+
+def test_digest_exact_keys_beat_flattened_fallback():
+    """When both conventions are present, the exact CONTENT_ATTRS key wins and
+    the flattened form only fills what the exact lookup left empty."""
+    trace = {"trace_id": "abc", "spans": [
+        {"span_id": "s0", "service_name": "agent", "name": "llm",
+         "start_ns": 0, "end_ns": 1,
+         "attributes": {
+             "gen_ai.input.messages": "exact input",
+             "gen_ai.completion.0.content": "flat output",
+         }},
+    ]}
+    out = digest.render_trace(trace, mode="digest")
+    conv = out["spans"][0]["conversation"]
+    assert conv["input"] == "exact input"
+    assert conv["output"] == "flat output"
+
+
+def test_digest_includes_trace_annotations_when_they_fit():
+    """Digest mode used to drop trace-level annotations entirely; with a sane
+    budget they ride along like in full mode."""
+    trace = {"trace_id": "abc",
+             "spans": [{"span_id": "s0", "service_name": "svc", "name": "op",
+                        "attributes": {"gen_ai.input.messages": "hi"}}],
+             "annotations": [{"name": "common", "value": 5, "comment": "good"}]}
+    out = digest.render_trace(trace, mode="digest")
+    assert out["annotations"] == trace["annotations"]
+
+
+def test_digest_annotations_never_eject_conversation():
+    """Same rule as full mode: annotations are fixed overhead decided AFTER the
+    entries fit; when they would exceed the budget they are omitted with a note
+    and the conversation stays."""
+    trace = {"trace_id": "abc",
+             "spans": [{"span_id": "s0", "service_name": "svc", "name": "op",
+                        "attributes": {"gen_ai.input.messages": "hi"}}],
+             "annotations": [{"comment": "x" * 4000} for _ in range(5)]}
+    out = digest.render_trace(trace, mode="digest", max_tokens=300)
+    assert "annotations" not in out
+    assert "annotations omitted" in out.get("note", "")
+    # The conversation survived: content beats metadata.
+    assert out["spans"][0]["conversation"]["input"] == "hi"

@@ -8,7 +8,7 @@ DDL/DML, and nwdb's PG wire is read-only anyway.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import pg8000.dbapi as pg
 
@@ -74,45 +74,90 @@ def _row_limited(query: str, max_rows: int) -> str:
     terminators and rejects multi-statement text. Only SELECT/WITH (and
     parenthesized selects) are wrapped; anything else (e.g. EXPLAIN, which
     returns a small plan) runs as written and is still capped by fetchmany in
-    `run`. The wrap preserves the inner statement's own ORDER BY / LIMIT
-    semantics (the outer LIMIT only caps what is returned). Comments riding
-    along inside the statement are kept verbatim (verified: comment-led and
-    comment-internal wraps execute); trivia trailing the LAST terminator does
-    not: a `;` inside the subquery would be a syntax error (verified).
+    `run`. Comments riding along inside the statement are kept verbatim
+    (verified: comment-led and comment-internal wraps execute); trivia trailing
+    the LAST terminator does not, a `;` inside the subquery would be a syntax
+    error (verified).
+
+    ORDER BY inside a subquery is DROPPED by the engine unless bounded (verified
+    live: wrapping `… ORDER BY x DESC` came back [1, 2, 3…] while the same
+    statement with an inner LIMIT kept its order), so a sorted, unbounded
+    statement gets a non-truncating LIMIT injected, see `_sort_guarded`.
     """
-    body, head = _scan_statement(query)
-    if body is None or not _WRAPPABLE.match(head):
+    scan = _scan_statement(query)
+    if scan.body is None or not _WRAPPABLE.match(scan.head):
         return query
     # max_rows + 1: the extra row is how `run` detects truncation without a
     # second round-trip.
-    return ("SELECT * FROM (\n" + body + "\n) AS nwdb_sql_row_limit LIMIT "
+    return ("SELECT * FROM (\n" + _sort_guarded(scan) + "\n) AS nwdb_sql_row_limit LIMIT "
             + str(max_rows + 1))
 
 
+# i32 max: a LIMIT that no real result set can reach, so injecting it preserves
+# the inner ORDER BY without truncating anything the caller would have seen.
+_SORT_GUARD_LIMIT = 2147483647
+
+
+class _Scan(NamedTuple):
+    """One statement as seen by `_scan_statement` (see its docstring)."""
+
+    body: Optional[str]       # raw segment (NOT stripped); None = no content
+    head: str                 # first real token onward, for the SELECT/WITH check
+    has_order_by: bool        # top-level ORDER … BY seen (trivia between allowed)
+    bounded: bool             # top-level LIMIT or FETCH seen
+    offset_at: Optional[int]  # first top-level OFFSET, position within `body`
+
+
+def _sort_guarded(scan: _Scan) -> str:
+    """The wrapped inner statement, with a sort guard when one is needed.
+
+    nwdb's engine drops an ORDER BY inside a subquery unless the subquery is
+    bounded (verified live); injecting `LIMIT <i32 max>` restores the order and
+    cannot truncate a real result. Placement: before a top-level OFFSET when one
+    is present (appending after `OFFSET n` would be a syntax error), otherwise at
+    the end on its own line (so a trailing `--` comment cannot swallow it).
+
+    Only top-level keywords count: strings, quoted identifiers and comments are
+    skipped by the scanner, and paren depth keeps a subquery's own LIMIT from
+    masking the outer statement's need for the guard. `FETCH … ROWS ONLY` counts
+    as a bound, matching the engine's own limit/fetch pairing.
+    """
+    if not (scan.has_order_by and not scan.bounded):
+        return scan.body.strip()
+    guard = "LIMIT " + str(_SORT_GUARD_LIMIT)
+    if scan.offset_at is not None:
+        return (scan.body[:scan.offset_at] + guard + " "
+                + scan.body[scan.offset_at:]).strip()
+    return (scan.body + "\n" + guard).strip()
+
+
 # SELECT/WITH at a word boundary (SELECTED is not SELECT; SELECT*FROM is), or
-# a parenthesized select: all three are row scans nwdb accepts.
+# a parenthesized select, all three are row scans nwdb accepts.
 _WRAPPABLE = re.compile(r"\A(?:SELECT\b|WITH\b|\()", re.IGNORECASE)
 
-# A dollar-quote opener: $$…$$ or $tag$…$tag$ (nwdb supports both; verified).
+# A dollar-quote opener: $$…$$ or $tag$…$tag$ (nwdb supports both, verified).
 _DOLLAR_TAG = re.compile(r"\$\w*\$")
 
 
-def _scan_statement(query: str) -> tuple[Optional[str], str]:
+def _scan_statement(query: str) -> _Scan:
     """Parse `query` into one wrappable statement, or say why there is none.
 
-    Returns `(body, head)`, or `(None, "")` when the text holds no statement
-    content at all (comments/semicolons only: nothing to limit; the server
+    Returns a `_Scan`, or one with `body=None` when the text holds no statement
+    content at all (comments/semicolons only, nothing to limit; the server
     rejects such input and wrapping would only add confusion).
 
-    `body` is the statement with empty-statement semicolons removed (nwdb
-    accepts a LEADING `;` and trailing `;;` (verified), and the head check must
-    not be fooled by either) and with the trailing `;` + trivia dropped. Leading
-    comments ride inside `body` verbatim. `head` is the first real token of the
-    statement (all trivia skipped), for the SELECT/WITH check.
+    `body` is the raw statement segment with empty-statement semicolons removed
+    (nwdb accepts a LEADING `;` and trailing `;;`, verified, and the head check
+    must not be fooled by either) and with the trailing `;` + trivia dropped.
+    Leading comments ride inside `body` verbatim. `head` is the first real token
+    of the statement (all trivia skipped), for the SELECT/WITH check. The scan
+    also watches TOP-LEVEL (paren depth 0) keywords so the row-limit wrap can
+    tell whether an ORDER BY needs its sort guard: `has_order_by`, `bounded`
+    (LIMIT/FETCH) and `offset_at` (first OFFSET, for injection placement).
 
     Raises `ValueError` on MULTIPLE statements: nwdb accepts them (verified),
     but a subquery cannot hold two statements, and passing such input through
-    unwrapped would bypass the row cap entirely: the caller must split them.
+    unwrapped would bypass the row cap entirely, the caller must split them.
 
     The scan is one forward pass tracking what the wire actually implements
     (every form probed live against nwdb): `--` line comments, NESTED `/* */`
@@ -128,6 +173,11 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
     i, n = 0, len(query)
     depth = 0                       # block-comment nesting (PostgreSQL's rule)
     tag: Optional[str] = None       # active dollar-quote tag
+    pdepth = 0                      # parenthesis depth (top-level keyword watch)
+    order_pending = False           # ORDER seen, waiting for its BY
+    has_order_by = False            # top-level ORDER … BY completed
+    bounded = False                 # top-level LIMIT or FETCH seen
+    offset_at: Optional[int] = None  # first top-level OFFSET, relative to segment
     while i < n:
         ch = query[i]
         if tag is not None:                       # inside $tag$…$tag$
@@ -148,8 +198,15 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
                 i += 1
             continue
         if ch == "-" and query.startswith("--", i):       # line comment
-            nl = query.find("\n", i)
-            i = n if nl < 0 else nl + 1
+            # The comment ends at the FIRST \r or \n, not just \n: nwdb's
+            # tokenizer (sqlparser, PostgreSQL dialect) ends a `--` comment at a
+            # carriage return too. Ending only at \n let the server split on a
+            # `;` hidden after a \r while this scanner still saw comment, so
+            # multiple statements slipped past the one-statement check and the
+            # row cap landed on only one of them (verified live before the fix).
+            # For \r\n the leftover \n is plain whitespace.
+            ends = [e for e in (query.find("\r", i), query.find("\n", i)) if e >= 0]
+            i = n if not ends else min(ends) + 1
             continue
         if query.startswith("/*", i):                    # block comment opens
             depth = 1
@@ -193,11 +250,35 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
                 tag = m.group(0)
                 i = m.end()
                 continue                              # else: bare $ falls through
+        if ch.isalpha() or ch == "_":                 # bare word: keyword watch
+            j = i + 1
+            while j < n and (query[j].isalnum() or query[j] in "_$"):
+                j += 1
+            if first < 0:
+                first = i
+            if pdepth == 0:                          # only top-level counts
+                word = query[i:j].upper()
+                if word == "ORDER":
+                    order_pending = True
+                elif word == "BY":
+                    has_order_by = has_order_by or order_pending
+                    order_pending = False
+                elif word == "LIMIT" or word == "FETCH":
+                    bounded = True
+                elif word == "OFFSET" and offset_at is None:
+                    offset_at = i - start
+            i = j
+            continue
         if ch == ";":
             segs.append((start, i, first))
             start, first = i + 1, -1
             i += 1
             continue
+        if ch == "(":
+            pdepth += 1
+        elif ch == ")":
+            if pdepth > 0:
+                pdepth -= 1
         if not ch.isspace():
             if first < 0:
                 first = i
@@ -211,9 +292,9 @@ def _scan_statement(query: str) -> tuple[Optional[str], str]:
             + " statements in one query; the row limit wraps a single statement; "
               "send them as separate calls")
     if not content:
-        return None, ""
+        return _Scan(None, "", False, False, None)
     s0, e0, f0 = content[0]
-    return query[s0:e0].strip(), query[f0:]
+    return _Scan(query[s0:e0], query[f0:], has_order_by, bounded, offset_at)
 
 
 def _is_e_string(query: str, quote_at: int) -> bool:
@@ -228,7 +309,12 @@ def _is_e_string(query: str, quote_at: int) -> bool:
 
 
 def _parse(dsn: str) -> tuple[str, str, str, str]:
-    """`postgresql://user:pass@host:port/db` -> (user, host, port, db)."""
+    """`postgresql://user:pass@host:port/db` -> (user, host, port, db).
+
+    Bracketed IPv6 hosts (`[::1]:4322`) keep the colons INSIDE the brackets, so
+    splitting at the first ":" would tear the address apart (host "[", port
+    ":1]:4322"). A "[" starts a bracketed host: it ends at "]" and only a
+    colon after that "]" is the port separator."""
     without_scheme = dsn.split("://", 1)[-1]
     if "@" in without_scheme:
         cred, hostpart = without_scheme.rsplit("@", 1)
@@ -239,5 +325,11 @@ def _parse(dsn: str) -> tuple[str, str, str, str]:
         hostpart, db = hostpart.split("/", 1)
     else:
         db = "postgres"
-    host, _, port = hostpart.partition(":")
+    if hostpart.startswith("["):
+        host, sep, rest = hostpart[1:].partition("]")
+        if not sep:                                  # malformed: no closing bracket
+            return (user, hostpart, str(4322), db or "postgres")
+        port = rest[1:] if rest.startswith(":") else ""
+    else:
+        host, _, port = hostpart.partition(":")
     return (user, host or "127.0.0.1", port or "4322", db or "postgres")

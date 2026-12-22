@@ -3,6 +3,9 @@
 This is a real end-to-end test: it emits a trace with a few spans, each with
 a distinct body, over OTLP gRPC, and verifies the data comes back out the query
 API.
+
+Running this script requires the OpenTelemetry SDK packages, which are
+installed with: pip install -e '.[ingest]'
 """
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
 

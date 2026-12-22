@@ -26,6 +26,7 @@ agent how to get the rest. `mode=full` returns raw spans, also paginated.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Optional
 
 from .serialize import dumps as _dumps
@@ -122,6 +123,9 @@ def _render_digest(trace: dict[str, Any], spans: list[dict[str, Any]],
             "error_type": _error_type(span),
             "tokens": _tokens(span),
         }
+        events = _event_names(span)
+        if events:
+            entry["events"] = events
         if key in seen:
             entry["content_distinct"] = False
             entry["ref"] = seen[key]
@@ -170,7 +174,14 @@ def _assemble(trace: dict[str, Any], spans: list[dict[str, Any]],
          cannot fit the budget, `_digest_output` returns an honest "budget too
          small" note with **no** `next_offset`: there is no page to re-request,
          so there is nothing to loop on.
+
+    Trace-level annotations follow the full mode's rule (see `_assemble_full`):
+    fixed overhead decided AFTER the entries are fitted, included only when they
+    still fit alongside what is shown, so content is never ejected by metadata.
     """
+    annotations = trace.get("annotations") or None
+    note_extra = None
+
     chosen = _fit_entries(entries, trace, spans, offset, max_tokens)
 
     # Guarantee progress: nothing fit, but spans remain. Show the first remaining
@@ -181,7 +192,28 @@ def _assemble(trace: dict[str, Any], spans: list[dict[str, Any]],
                 _digest_output(trace, spans, [forced], offset, max_tokens)) <= max_tokens:
             chosen = [forced]
 
-    return _digest_output(trace, spans, chosen, offset, max_tokens)
+    # Annotations ride along only when they cannot crowd the content out.
+    if annotations:
+        if _estimate_tokens(
+                _digest_output(trace, spans, chosen, offset, max_tokens,
+                               annotations=annotations)) <= max_tokens:
+            return _digest_output(trace, spans, chosen, offset, max_tokens,
+                                  annotations=annotations)
+        annotations = None
+        note_extra = ("trace annotations omitted: including them would exceed the "
+                      + str(max_tokens) + "-token budget"
+                      + ("" if chosen else " even with zero spans shown") + ".")
+        # The note is part of the page, so re-shrink measuring candidates WITH
+        # it baked in (the full mode's lesson: appending it after the shrink
+        # loop let the final page slip past the ceiling). Content still beats
+        # metadata; on this annotation-free page the ceiling is truth.
+        while chosen and _estimate_tokens(
+                _digest_output(trace, spans, chosen, offset, max_tokens,
+                               note_extra=note_extra)) > max_tokens:
+            chosen = chosen[:-1]
+
+    return _digest_output(trace, spans, chosen, offset, max_tokens,
+                          note_extra=note_extra)
 
 
 def _header_only(entry: dict[str, Any]) -> dict[str, Any]:
@@ -207,59 +239,78 @@ def _fit_entries(entries: list[dict[str, Any]], trace: dict[str, Any],
     """Truncate conversations (last entry first) until the output fits the budget.
 
     Whole entries are kept; only their conversation text is cut, and only as
-    much as is needed. Progress is guaranteed EVERY round: the last entry's
-    conversation characters are strictly halved, or, when there is nothing left
-    to cut, the entry is dropped. There is no iteration limit that can leave an
-    oversized response (an earlier fixed 64-iteration cap returned ~17k tokens
-    for a 100-token request, because each round measured one entry against the
-    WHOLE budget instead of the remaining room). The fuse below is purely a
-    speed guard for pathological traces, and when it trips it degrades HONESTLY:
-    everything remaining is dropped and the caller's header-only / no-cursor
-    paths take over: the output either fits or says it cannot.
+    much as is needed. The result shape is identical to the original halving
+    loop's: the LONGEST prefix of whole entries that fits, plus optionally the
+    next entry with its conversation cut to fit the leftover room (a cut entry
+    is marked `conversation_truncated`). Output size is monotone both ways
+    (more entries is bigger, more conversation characters is bigger), so the
+    boundary is found by binary search: O(log n) whole-output measurements
+    instead of thousands. The old "halve the tail, re-measure everything" loop
+    was quadratic in page size (400 spans cost ~20 s and tripped the speed
+    fuse, which degraded an otherwise fit-able page to a single header).
+
+    An entry with no conversation text (a dedup reference) cannot be cut: it
+    is simply left out when the whole-entry prefix does not fit, and the caller's
+    header-only / no-cursor paths take over if nothing fits at all.
     """
-    # Work on a shallow copy so the caller's entries are not mutated in place.
     chosen = [dict(e) for e in entries]
+    if not chosen:
+        return chosen
 
-    def _chars(conv: dict[str, Any]) -> int:
-        return sum(len(v) for v in conv.values() if isinstance(v, str))
+    def _fits(prefix: list[dict[str, Any]]) -> bool:
+        return _estimate_tokens(
+            _digest_output(trace, spans, prefix, offset, max_tokens)) <= max_tokens
 
-    def conv_chars(entry: dict[str, Any]) -> int:
-        conv = entry.get("conversation")
-        return _chars(conv) if isinstance(conv, dict) else 0
+    # Fast path: the whole page fits, nothing to do.
+    if _fits(chosen):
+        return chosen
 
-    guard = 0
-    while chosen:
-        if _estimate_tokens(_digest_output(trace, spans, chosen, offset, max_tokens)) <= max_tokens:
-            break
-        if guard >= 4096:
-            # Speed fuse: drop the rest; _assemble then emits a forced header-only
-            # page or an honest "budget too small" note, never an oversized one.
-            chosen = []
-            break
-        guard += 1
-        last = chosen[-1]
-        cur = conv_chars(last)
-        if cur == 0:
-            # No conversation to cut (a dedup reference): drop the entry. The
-            # pagination cursor moves past it, so nothing is lost silently.
-            chosen = chosen[:-1]
-            continue
-        full_len = last.get("conversation_length") or cur
-        cut = _cut_to_chars(last["conversation"], cur // 2)
-        if _chars(cut) >= cur:
-            # The cut made NO progress (impossible with the current _cut_to_chars,
-            # which never exceeds its budget, but the loop must not DEPEND on
-            # that). Drop the entry: progress is guaranteed either way.
-            chosen = chosen[:-1]
-            continue
-        last["conversation"] = cut
-        last["conversation_truncated"] = True
-        last["conversation_length"] = full_len
-        last["conversation_note"] = (
-            "conversation truncated to the " + str(max_tokens) + "-token budget; "
-            "raise max_tokens or query this span directly for the full text ("
-            + str(full_len) + " chars)")
-    return chosen
+    # Not even an empty page fits: nothing can be shown, the caller degrades
+    # honestly (forced header-only page or a "budget too small" note).
+    if not _fits([]):
+        return []
+
+    # Longest whole-entry prefix that fits. Size grows with the prefix, so the
+    # binary search finds the boundary with ~log2(n) measurements. Invariant:
+    # _fits(prefix[:lo]) is True throughout (lo starts at the verified-empty 0),
+    # so every converging value of lo has been measured.
+    lo, hi = 0, len(chosen) - 1              # _fits(all) is False (checked above)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _fits(chosen[:mid]):
+            lo = mid
+        else:
+            hi = mid - 1
+    prefix = chosen[:lo]
+
+    # The boundary entry may still fit with its conversation cut to the room
+    # left (the halving loop stopped at the first fitting cut level, so it kept
+    # such an entry too). Cut straight to the available room instead of halving
+    # down: same honesty (marked, then verified with a REAL measurement), and
+    # strictly more content per page. Each halving step re-measures the whole
+    # output, so this loop converges in a handful of rounds at most.
+    entry = chosen[lo]
+    conv = entry.get("conversation")
+    if isinstance(conv, dict) and any(isinstance(v, str) and v for v in conv.values()):
+        room_tokens = (max_tokens - _estimate_tokens(
+            _digest_output(trace, spans, prefix, offset, max_tokens)))
+        chars = max(0, room_tokens) * 4      # ~4 chars per token
+        while chars > 0:
+            cand = dict(entry)
+            full_len = cand.get("conversation_length") or sum(
+                len(v) for v in conv.values() if isinstance(v, str))
+            cand["conversation"] = _cut_to_chars(conv, chars)
+            cand["conversation_truncated"] = True
+            cand["conversation_length"] = full_len
+            cand["conversation_note"] = (
+                "conversation truncated to the " + str(max_tokens) + "-token budget; "
+                "raise max_tokens or query this span directly for the full text ("
+                + str(full_len) + " chars)")
+            trial = prefix + [cand]
+            if _fits(trial):
+                return trial
+            chars //= 2
+    return prefix
 
 
 def _cut_to_chars(conv: dict[str, Any], budget: int) -> dict[str, Any]:
@@ -302,33 +353,43 @@ def _cut_to_chars(conv: dict[str, Any], budget: int) -> dict[str, Any]:
 
 def _digest_output(trace: dict[str, Any], spans: list[dict[str, Any]],
                    chosen: list[dict[str, Any]], offset: int,
-                   max_tokens: int) -> dict[str, Any]:
+                   max_tokens: int, annotations: Optional[list] = None,
+                   note_extra: Optional[str] = None) -> dict[str, Any]:
     """Build the digest output for the chosen entries, metadata included.
 
     `next_offset` is emitted **only when something was shown**, so the cursor
     always moves forward. When nothing fit (the budget is below even one span
     header), the response carries an honest note and **no** cursor: there is no
     page to re-request, so an oversized span cannot trap the agent in a loop.
+    `annotations` and `note_extra` mirror `_full_output`: they are passed in so
+    the caller measures and builds with the SAME content.
     """
     out: dict[str, Any] = _envelope(trace, spans, chosen, offset)
+    if annotations:
+        out["annotations"] = annotations
     remaining = len(spans) - offset
+    note: Optional[str] = None
     if chosen:
         truncated = len(chosen) < remaining
         if truncated:
             next_offset = offset + len(chosen)
             out["next_offset"] = next_offset
-            out["note"] = (
+            note = (
                 "showing " + str(len(chosen)) + " of " + str(remaining)
                 + " matching spans (digest exceeds the token budget); re-call with "
                 "offset=" + str(next_offset) + " for the next page, or raise max_tokens."
             )
     else:
         truncated = remaining > 0
-        out["note"] = (
+        note = (
             "the budget (" + str(max_tokens) + " tokens) is too small to show even "
             "one span; raise max_tokens, or call with span_index=<idx> and "
             "conversation_offset=0 to page through a single span's conversation."
         )
+    if note_extra:
+        note = (note + " " + note_extra) if note else note_extra
+    if note:
+        out["note"] = note
     return _attach_budget(out, max_tokens, truncated)
 
 
@@ -421,8 +482,9 @@ def _full_output(trace: dict[str, Any], spans: list[dict[str, Any]],
                            "returned_spans": len(chosen), "offset": offset,
                            "spans": [e["span"] for e in chosen]}
     # The API returns trace-level annotations alongside the spans; full mode is
-    # "the raw trace", so they belong in the output when they fit (digest mode
-    # carries them per span via the tool's other endpoints).
+    # "the raw trace", so they belong in the output when they fit. Digest mode
+    # applies the same rule (see `_assemble`): fixed overhead that never ejects
+    # content.
     if annotations:
         out["annotations"] = annotations
     remaining = len(spans) - offset
@@ -614,7 +676,93 @@ def _span_conversation(span: dict[str, Any]) -> dict[str, str]:
                 break
         if value:
             conversation[field] = value
+    # The exact-match keys above miss the flattened OTel GenAI convention
+    # (gen_ai.prompt.0.role, gen_ai.prompt.0.content, ...), which renders those
+    # spans content-free without this fallback. Exact keys win; the flattened
+    # form only fills fields the exact lookup left empty.
+    if not all(field in conversation for field, _ in CONTENT_ATTRS):
+        for field, value in _flattened_conversation(attrs).items():
+            if value and not conversation.get(field):
+                conversation[field] = value
     return conversation
+
+
+# Flattened GenAI conversation keys, two conventions:
+#   gen_ai.prompt.0.role / gen_ai.completion.1.content / gen_ai.choice.N.*
+#   llm.input_messages.0.message.role / llm.output_messages.N.message.content
+# (OTel GenAI semconv, old and new). The message. prefix on the llm.* family is
+# stripped before matching parts, and anything left over is kept as `part: value`.
+_FLAT_CONV_KEY = re.compile(
+    r"^(?:gen_ai\.(?P<gk>prompt|completion|choice)"
+    r"|llm\.(?P<lk>input_messages|output_messages))"
+    r"\.(?P<index>\d+)\.(?P<part>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)$")
+
+
+def _flattened_conversation(attrs: dict[str, Any]) -> dict[str, str]:
+    """Rebuild input/output text from indexed gen_ai.* conversation attributes.
+
+    Each index is one message: `role` and `content` parts are joined as
+    `role: content` lines, indexes in numeric order. Parts other than role and
+    content (tool_calls, names) are kept as `part: value` lines so nothing the
+    exporter attached is silently lost.
+    """
+    groups: dict[tuple[str, int], dict[str, Any]] = {}
+    for key, value in attrs.items():
+        match = _FLAT_CONV_KEY.match(str(key))
+        if not match or value in (None, ""):
+            continue
+        genai, llm = match.group("gk"), match.group("lk")
+        if genai:
+            field = "input" if genai == "prompt" else "output"
+        else:
+            field = "input" if llm == "input_messages" else "output"
+        part = match.group("part")
+        if part.startswith("message."):
+            part = part[len("message."):]
+        groups.setdefault((field, int(match.group("index"))), {})[part] = value
+
+    conversation: dict[str, str] = {}
+    for (field, _index) in sorted(groups):
+        parts = groups[(field, _index)]
+        lines: list[str] = []
+        role = parts.pop("role", None)
+        content = parts.pop("content", None)
+        if role:
+            prefix = str(role) + ": "
+        else:
+            prefix = ""
+        if content is not None:
+            lines.append(prefix + _normalize_message_value(content))
+        for part in sorted(parts):
+            lines.append(part + ": " + _normalize_message_value(parts[part]))
+        text = "\n".join(lines)
+        if text:
+            conversation[field] = (conversation[field] + "\n" + text
+                                   if field in conversation else text)
+    return conversation
+
+
+_MAX_EVENT_NAMES = 20
+
+
+def _event_names(span: dict[str, Any]) -> list[str]:
+    """The names of a span's OTel events, in order (capped).
+
+    Events are how instrumentation signals exceptions and tool failures inside
+    a span (an `exception` event on a failed call, for instance); the wire
+    carries them as {time_ns, name, attributes, ...}. A digest that drops them
+    makes an errored span look silent. Names only (plus a count of the excess):
+    event bodies belong to mode=full.
+    """
+    raw = span.get("events")
+    if not isinstance(raw, list):
+        return []
+    names = [str(ev["name"]) for ev in raw
+             if isinstance(ev, dict) and ev.get("name")]
+    if len(names) > _MAX_EVENT_NAMES:
+        excess = len(names) - _MAX_EVENT_NAMES
+        names = names[:_MAX_EVENT_NAMES] + ["… +" + str(excess) + " more"]
+    return names
 
 
 def _attributes(span: dict[str, Any]) -> dict[str, Any]:
@@ -875,12 +1023,14 @@ def _as_int(value: Any) -> Optional[int]:
 # ---- the budget estimator -------------------------------------------------------------
 
 def _estimate_tokens(value: Any) -> int:
-    """A token estimate: ~4 chars per token (the budget's unit).
+    """The token estimate the budget is measured with, and its unit.
 
-    Non-strings are serialized with the SAME serializer the MCP dispatcher uses
-    (`serialize.dumps`), so the estimate reflects the exact bytes that will be
-    sent to the agent, not a dict's key count, and not a different escaping.
-    """
+    Non-strings go through the SAME serializer the MCP dispatcher uses
+    (`serialize.dumps`), so the estimate reflects the exact bytes sent to the
+    agent, not a dict's key count or a different escaping. The cost counted is
+    the WIRE cost (`serialize.estimate_wire_tokens`): the dispatcher ships every
+    result twice (text block + structured content), so budgeting one copy would
+    let pages slip to roughly double the ceiling (round-12 #12)."""
     if not isinstance(value, str):
         value = _dumps(value)
-    return max(1, len(value) // 4)
+    return 2 * max(1, len(value) // 4)

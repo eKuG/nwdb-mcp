@@ -219,6 +219,36 @@ async def test_sql_wrap_handles_terminator_comments_and_quoted_semicolons(live_b
 
 
 @pytest.mark.asyncio
+async def test_sql_wrap_preserves_order_by(live_backend):
+    """Round-12: the engine drops an ORDER BY inside a subquery unless it is
+    bounded (verified live: the wrapped sort came back 1, 2, 3…), so a `top N`
+    over more rows than the cap was a RANDOM page. The wrap now injects a
+    non-truncating inner LIMIT, so the order survives AND the cap still holds."""
+    from nwdb_mcp import pg
+
+    # The reviewer's exact scenario: top rows over more data than the cap.
+    out = pg.run(live_backend.pg_dsn,
+                 "SELECT x FROM generate_series(1, 5000) AS t(x) ORDER BY x DESC",
+                 max_rows=100)
+    assert [r[0] for r in out["rows"][:5]] == [5000, 4999, 4998, 4997, 4996]
+    assert len(out["rows"]) == 100             # the cap still holds
+    assert out.get("truncated") is True
+
+    # A user LIMIT needs no guard and keeps working through the wrap.
+    out = pg.run(live_backend.pg_dsn,
+                 "SELECT x FROM generate_series(1, 30) AS t(x) ORDER BY x DESC LIMIT 5",
+                 max_rows=100)
+    assert [r[0] for r in out["rows"]] == [30, 29, 28, 27, 26]
+
+    # A top-level OFFSET without LIMIT: the guard goes BEFORE the OFFSET
+    # (appending after it would be a syntax error) and the order survives.
+    out = pg.run(live_backend.pg_dsn,
+                 "SELECT x FROM generate_series(1, 30) AS t(x) ORDER BY x DESC OFFSET 2",
+                 max_rows=100)
+    assert [r[0] for r in out["rows"][:5]] == [28, 27, 26, 25, 24]
+
+
+@pytest.mark.asyncio
 async def test_error_never_returns_success(live_backend):
     """A bad tool argument is reported as an error, not a successful call."""
     params = StdioServerParameters(command=sys.executable, args=["-m", "nwdb_mcp.server"])

@@ -44,6 +44,7 @@ services:
     environment:
       NWDB_API_ADDR: "nightswatchdb:4320"
       NWDB_PG_ADDR: "nightswatchdb:4322"
+      NWDB_OTLP_ADDR: "nightswatchdb:4317"
     depends_on:
       nightswatchdb:
         condition: service_healthy

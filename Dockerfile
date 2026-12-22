@@ -22,7 +22,7 @@ COPY pyproject.toml README.md ./
 COPY src ./src
 
 RUN pip install --upgrade pip build \
-    && pip install --prefix=/install --no-warn-script-location .
+    && pip install --prefix=/install --no-warn-script-location '.[ingest]'
 
 # ---- stage 2: runtime ----------------------------------------------------------------
 FROM python:3.12-slim

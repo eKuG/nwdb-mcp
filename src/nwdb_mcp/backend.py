@@ -6,12 +6,37 @@ annotations.
 """
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Optional
 from urllib.parse import urlencode
 
 import httpx
 
 from . import contracts
+
+# Read bound for API response bodies (round-12 #9). The token budgets trim what
+# is SENT, but the read happens first: an unbounded response could grow this
+# process's memory without limit. A body past the cap aborts the read with a
+# clear, actionable error instead of buffering it. Generous on purpose: a big
+# trace response is legitimate, a runaway one must not stall the server.
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+# Error bodies are small JSON; only this much is read to quote the reason.
+_ERROR_BODY_BYTES = 64 * 1024
+
+# The API parses a trace id as EXACTLY 32 hex digits (api.rs rejects anything
+# else before the path is even routed). Matching that locally before the id is
+# interpolated into a URL keeps "../stats" style values from ever reaching the
+# wire (httpx normalizes dot segments client-side, which used to redirect a
+# "trace" lookup to another route entirely) and turns the mistake into a clear
+# local error with no round trip.
+_TRACE_ID_RE = re.compile(r"[0-9a-fA-F]{32}")
+
+
+def _check_trace_id(trace_id: Any) -> str:
+    if not isinstance(trace_id, str) or not _TRACE_ID_RE.fullmatch(trace_id):
+        raise ValueError("trace_id must be 32 hex digits, got " + repr(trace_id))
+    return trace_id
 
 
 class Backend:
@@ -41,7 +66,7 @@ class Backend:
         # caller (and the agent) sees it, rather than reporting ok: true for a
         # 503.
         r = self.client().get("/healthz")
-        r.raise_for_status()
+        _raise_for_status(r)
         return {"status": r.status_code, "body": r.text}
 
     def stats(self) -> dict[str, Any]:
@@ -69,17 +94,16 @@ class Backend:
             annotation, annotation_source, annotation_min, annotation_max, annotation_label))
 
     def get_trace(self, trace_id: str) -> dict[str, Any]:
-        """GET /api/v1/traces/{id}: returns the full trace (spans + annotations)."""
-        return self._get(f"/api/v1/traces/{trace_id}")
+        """GET /api/v1/traces/{id}, returns the full trace (spans + annotations)."""
+        return self._get(f"/api/v1/traces/{_check_trace_id(trace_id)}")
 
     def get_trace_protobuf(self, trace_id: str) -> bytes:
         """The protobuf form of a trace (ACCEPT: application/x-protobuf)."""
-        r = self.client().get(
-            f"/api/v1/traces/{trace_id}",
-            headers={"ACCEPT": "application/x-protobuf"},
-        )
-        r.raise_for_status()
-        return r.content
+        with self.client().stream(
+                "GET", f"/api/v1/traces/{_check_trace_id(trace_id)}",
+                headers={"ACCEPT": "application/x-protobuf"}) as r:
+            _raise_for_status(r)
+            return _read_limited(r, _MAX_RESPONSE_BYTES, f"/api/v1/traces/{trace_id}")
 
     def search(self, q: str, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                limit: int = contracts.DEFAULT_LIMIT) -> dict[str, Any]:
@@ -110,7 +134,8 @@ class Backend:
     def tokens(self, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                operation: Optional[str] = None,
                limit: int = contracts.TOKENS_DEFAULT_LIMIT) -> dict[str, Any]:
-        """GET /api/v1/tokens: token totals per operation (no model filter)."""
+        """GET /api/v1/tokens, token totals per model; `operation` only filters
+        the rows that are counted."""
         return self._get("/api/v1/tokens", contracts.tokens_params(from_ns, to_ns, operation, limit))
 
     # ---- write path --------------------------------------------------------
@@ -161,11 +186,71 @@ class Backend:
     # ---- internals ---------------------------------------------------------
 
     def _get(self, path: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        r = self.client().get(path, params=params or {})
-        r.raise_for_status()
-        return r.json()
+        with self.client().stream("GET", path, params=params or {}) as r:
+            _raise_for_status(r)
+            data = _read_limited(r, _MAX_RESPONSE_BYTES, path)
+        return json.loads(data)
 
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        r = self.client().post(path, json=body)
-        r.raise_for_status()
-        return r.json()
+        with self.client().stream("POST", path, json=body) as r:
+            _raise_for_status(r)
+            data = _read_limited(r, _MAX_RESPONSE_BYTES, path)
+        return json.loads(data)
+
+
+def _read_limited(r, limit: int, path: str) -> bytes:
+    """Read the (streamed) response body, refusing to buffer past `limit`."""
+    data = b""
+    for chunk in r.iter_bytes(65536):
+        data += chunk
+        if len(data) > limit:
+            raise RuntimeError(
+                "nwdb API response for " + path + " exceeded the "
+                + str(limit) + "-byte read bound; the read was aborted. Narrow the "
+                "query (time range, limit) so the response fits.")
+    return data
+
+
+def _error_detail(r) -> str:
+    """The server's reason for a failure, quoted from the body.
+
+    nwdb answers failures as JSON `{"error": "..."}` (verified in the server
+    source); a bare status line tells the agent nothing about what to change.
+    Only `_ERROR_BODY_BYTES` are read (the read bound applies here too), and a
+    body that is not JSON falls back to its raw text."""
+    try:
+        data = b""
+        over = False
+        for chunk in r.iter_bytes(16384):
+            data += chunk
+            if len(data) > _ERROR_BODY_BYTES:
+                over = True
+                break
+        text = data.decode("utf-8", "replace").strip()
+        if over:
+            return text[:_ERROR_BODY_BYTES] + " ... (truncated)"
+    except Exception:                                    # noqa: BLE001 - unreadable body
+        return ""
+    if not text:
+        return ""
+    try:
+        payload = json.loads(text)
+        if isinstance(payload, dict):
+            return str(payload.get("error", ""))
+    except ValueError:
+        pass
+    return text
+
+
+def _raise_for_status(r) -> None:
+    """Turn a non-2xx API response into a RuntimeError that QUOTES the reason.
+
+    Works on both buffered and streamed responses (it iterates the body
+    itself, bounded), so every read path shares one error semantic."""
+    if r.is_success:
+        return
+    detail = _error_detail(r)
+    message = f"nwdb API returned HTTP {r.status_code}"
+    if detail:
+        message += ": " + detail
+    raise RuntimeError(message)

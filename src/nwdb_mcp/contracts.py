@@ -83,8 +83,8 @@ def logs_params(q: Optional[str] = None, from_ns: Optional[int] = None,
                 to_ns: Optional[int] = None, severity_min: Optional[str] = None,
                 trace_id: Optional[str] = None, before: Optional[str] = None,
                 limit: int = DEFAULT_LIMIT, service: Optional[str] = None) -> dict[str, Any]:
-    """GET /api/v1/logs: `before` is the pagination cursor (a `<time_ns>.<arrival>.<seq>`
-    string the server returns in the `next_cursor` field)."""
+    """GET /api/v1/logs, `before` is the pagination cursor (a `<time_ns>.<arrival>.<seq>`
+    string the server returns in the `next` field)."""
     p: dict[str, Any] = {"limit": _clamp(limit, DEFAULT_LIMIT, MAX_LIMIT)}
     if q:
         p["q"] = q
@@ -141,7 +141,9 @@ def metrics_query_params(name: str, fn: str, from_ns: Optional[int] = None,
     if by:
         p["by"] = ",".join(by)
     if semconv is not None:
-        p["semconv"] = "true" if semconv else "false"
+        # The server takes ONLY on/off (api_metrics.rs: any other value is a 400
+        # "`semconv` must be on or off"); true/false was rejected.
+        p["semconv"] = "on" if semconv else "off"
     if attributes:
         for k, v in attributes.items():
             p[f"attr.{k}"] = v
@@ -151,8 +153,8 @@ def metrics_query_params(name: str, fn: str, from_ns: Optional[int] = None,
 def tokens_params(from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                   operation: Optional[str] = None,
                   limit: int = TOKENS_DEFAULT_LIMIT) -> dict[str, Any]:
-    """GET /api/v1/tokens: `operation` is the only filter (the server does not
-    accept a `model` parameter; token totals are per-operation)."""
+    """GET /api/v1/tokens, `operation` is the only filter (the server does not
+    accept a `model` parameter; token totals are grouped per MODEL)."""
     p: dict[str, Any] = {"limit": _clamp(limit, 1, TOKENS_MAX_LIMIT)}
     if from_ns is not None:
         p["from"] = from_ns
@@ -168,11 +170,13 @@ def annotations_request(items: list[dict[str, Any]]) -> dict[str, Any]:
     each Item has per-item `trace_id` (the server's Req/Item structs, verified).
 
     Each item: trace_id, span_id?, name, source?, time_ns?, value?, label?,
-    comment?, delete?. (`comment` is the field name, not `body`.)
+    comment?, delete? (the server's Item struct has all of these, `delete`
+    included and read as a boolean; unset fields are omitted). (`comment` is
+    the field name, not `body`.)
     """
     out: list[dict[str, Any]] = []
     for it in items:
-        item = {k: v for k, v in it.items() if v is not None and k != "delete"}
+        item = {k: v for k, v in it.items() if v is not None}
         out.append(item)
     return {"annotations": out}
 
@@ -206,13 +210,16 @@ def search_result(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def logs_result(data: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
-    """The logs endpoint returns a page + a `next_cursor` when truncated."""
-    return data.get("logs", []), data.get("next_cursor")
+    """The logs endpoint returns a page plus `next` when truncated (verified in
+    api.rs list_logs: the cursor rides in the `next` field)."""
+    return data.get("logs", []), data.get("next")
 
 
 def metrics_result(data: dict[str, Any]) -> list[dict[str, Any]]:
-    """The metrics endpoint returns `{"results": [...]}`. Each result is a `series`."""
-    return data.get("results", [])
+    """The metrics query endpoint returns `{"name":..., "groups":[...]}` (verified
+    in api_metrics.rs render_query): one group per `by` combination, each with
+    `key`, a `values` array per time bucket, and `incompatible` bucket indexes."""
+    return data.get("groups", [])
 
 
 def tokens_result(data: dict[str, Any]) -> list[dict[str, Any]]:

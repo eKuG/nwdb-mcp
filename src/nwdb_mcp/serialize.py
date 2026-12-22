@@ -23,3 +23,14 @@ def estimate_tokens(value: Any) -> int:
     if not isinstance(value, str):
         value = dumps(value)
     return max(1, len(value) // 4)
+
+
+def estimate_wire_tokens(value: Any) -> int:
+    """Token estimate of what a tool result actually COSTS on the wire.
+
+    The MCP dispatcher sends every result TWICE: once as a TextContent block
+    (`serialize.dumps(result)`) and once as `structured_content`, which the SDK
+    serializes again. Measuring only one copy undercounted the wire by about 2x
+    (round-12 #12), so a response trimmed "to the budget" could still ship
+    double it. Every budget gate measures with this estimator."""
+    return 2 * estimate_tokens(value)

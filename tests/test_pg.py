@@ -74,6 +74,30 @@ def test_row_limited_rejects_multiple_statements():
     assert pg._row_limited("SELECT 1 AS x;;", 10).endswith("LIMIT 11")
 
 
+def test_row_limited_rejects_statements_hidden_by_carriage_return():
+    """A `--` comment ends at the first \r as well, not just at \n: nwdb's
+    tokenizer (sqlparser) ends a line comment at CR, while this scanner only
+    watched for \n. A `;` after the \r then hid inside "comment" and multiple
+    statements slipped past the check, with the row cap landing on one of them
+    (the balanced variant was executed uncapped live before the fix)."""
+    with pytest.raises(ValueError, match="statements"):
+        pg._row_limited("SELECT 1 AS x -- hide me\r; SELECT 2 AS y", 10)
+    with pytest.raises(ValueError, match="statements"):
+        pg._row_limited("SELECT 1) AS t -- x\r; SELECT (2", 10)
+
+
+def test_row_limited_strips_semicolon_before_carriage_return_comment():
+    """`SELECT 1 -- done\r` is one valid statement (trailing comment trivia),
+    like its \n form: the earlier semicolon must still be stripped for the wrap.
+    For CRLF the leftover \n is plain whitespace."""
+    for q in ("SELECT 1 AS x; -- done\r",
+              "SELECT 1 AS x; -- done\r\n"):
+        wrapped = pg._row_limited(q, 10)
+        assert ";" not in wrapped, q + ": terminator survived the strip"
+        assert "SELECT 1 AS x" in wrapped, q
+        assert wrapped.endswith("LIMIT 11"), q
+
+
 def test_row_limited_handles_leading_empty_statements():
     """A leading `;` is valid on the wire (verified) and used to bypass the head
     check outright (`;SELECT …` heads with `;`). Empty-statement semicolons are
@@ -142,8 +166,75 @@ def test_row_limited_passes_other_statements_through():
     assert pg._row_limited(";", 10) == ";"
 
 
+def test_row_limited_guards_unbounded_order_by():
+    """The engine drops an ORDER BY inside a subquery unless bounded (verified
+    live: the wrapped sort came back [1, 2, 3…]). A sorted, unbounded statement
+    gets a non-truncating LIMIT injected so the order survives the wrap."""
+    wrapped = pg._row_limited("SELECT x FROM g ORDER BY x DESC", 10)
+    assert "ORDER BY x DESC\nLIMIT " + str(pg._SORT_GUARD_LIMIT) in wrapped
+    assert wrapped.endswith("LIMIT 11")            # outer cap unchanged
+    assert wrapped.startswith("SELECT * FROM (")
+
+
+def test_row_limited_no_guard_when_already_bounded():
+    # A LIMIT inside the subquery already preserves the order (verified live).
+    for q in ("SELECT x FROM g ORDER BY x DESC LIMIT 5",
+              "SELECT x FROM g ORDER BY x DESC LIMIT 5 OFFSET 2",
+              "SELECT x FROM g ORDER BY x FETCH FIRST 5 ROWS ONLY"):
+        wrapped = pg._row_limited(q, 10)
+        assert str(pg._SORT_GUARD_LIMIT) not in wrapped, q
+        assert wrapped.endswith("LIMIT 11"), q
+
+
+def test_row_limited_guard_goes_before_top_level_offset():
+    # `OFFSET 2 LIMIT n` is invalid, so the guard must precede a top-level
+    # OFFSET when there is no LIMIT.
+    wrapped = pg._row_limited("SELECT x FROM g ORDER BY x DESC OFFSET 2", 10)
+    assert "ORDER BY x DESC LIMIT " + str(pg._SORT_GUARD_LIMIT) + " OFFSET 2" in wrapped
+
+
+def test_row_limited_guard_ignores_non_top_level_and_fake_keywords():
+    guard = str(pg._SORT_GUARD_LIMIT)
+    # A subquery's own LIMIT is at paren depth 1: it must not mask the OUTER
+    # statement's unbounded ORDER BY.
+    wrapped = pg._row_limited(
+        "SELECT * FROM (SELECT x FROM g ORDER BY y LIMIT 3) s ORDER BY x", 10)
+    assert guard in wrapped
+    # GROUP BY contains a BY but no ORDER: nothing to guard.
+    assert guard not in pg._row_limited("SELECT x, count(*) FROM g GROUP BY x", 10)
+    # Keywords inside strings, identifiers and comments are not keywords.
+    assert guard not in pg._row_limited("SELECT 'order by x limit' AS s", 10)
+    assert guard not in pg._row_limited('SELECT "ORDER BY" FROM g', 10)
+    assert guard not in pg._row_limited("-- order by x\nSELECT 1 AS y", 10)
+    # Trivia between ORDER and BY is allowed; a trailing line comment must not
+    # swallow the guard (it goes on its own line).
+    assert guard in pg._row_limited("SELECT x FROM g ORDER /* s */ BY x", 10)
+    wrapped = pg._row_limited("SELECT x FROM g ORDER BY x -- top rows", 10)
+    assert "top rows\nLIMIT " + guard in wrapped
+
+
 def test_parse_dsn_variants():
     user, host, port, db = pg._parse("postgresql://u:p@example:5433/mydb")
     assert (user, host, port, db) == ("u", "example", "5433", "mydb")
     user, host, port, db = pg._parse("postgresql://host/db")
     assert (user, host, port) == ("postgres", "host", "4322")
+
+
+def test_parse_dsn_ipv6():
+    """A bracketed IPv6 host keeps its colons inside "[...]"; splitting at the
+    first ":" tore it apart (host "[", port ":1]:4322"). The host comes back
+    UNBRACKETED for the wire connection (pg8000 takes a bare host)."""
+    user, host, port, db = pg._parse("postgresql://[::1]:4322/nwdb")
+    assert (user, host, port, db) == ("postgres", "::1", "4322", "nwdb")
+    user, host, port, db = pg._parse("postgresql://[2001:db8::1]/db")
+    assert (user, host, port, db) == ("postgres", "2001:db8::1", "4322", "db")
+    user, host, port, db = pg._parse("postgresql://user@[::1]:5433/")
+    assert (user, host, port) == ("user", "::1", "5433")
+
+
+def test_pg_down_raises_interface_error():
+    """Round-12 #20: nothing listening on the PG port must raise (pg8000
+    InterfaceError), never return an empty result that reads as "no rows"."""
+    import pg8000.exceptions
+    with pytest.raises(pg8000.exceptions.InterfaceError, match="create a connection"):
+        pg.run("postgresql://postgres@127.0.0.1:1/nwdb", "SELECT 1", timeout=2)
