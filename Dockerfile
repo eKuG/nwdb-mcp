@@ -1,34 +1,27 @@
 # nwdb-mcp: an MCP server that puts an agent-facing observability layer on top
-# of a running nightswatchDB instance.
+# of a running NightsWatchDB instance.
 #
-# The reviewer's recommendation: run everything in a container and test the MCP
-# server end to end. This Dockerfile builds a self-contained image; the
-# docker-compose.yml next to it runs nwdb-mcp against a nightswatchDB instance
+# Everything runs in containers, so the MCP server can be tested end to
+# end. This Dockerfile builds a self-contained image; the
+# docker-compose.yml next to it runs nwdb-mcp against a NightsWatchDB instance
 # so the whole stack can be exercised with `docker compose up`.
 #
 # The image is built and exercised here: `docker compose build` then
 # `docker compose run --rm mcp-test` (see docker-compose.yml). NOTE: the Docker
-# VM needs generous memory — the nightswatchDB Rust build OOM'd at the default
+# VM needs generous memory: the NightsWatchDB Rust build OOM'd at the default
 # 8 GB; 16 GB builds cleanly.
 
 # ---- stage 1: dependency build ------------------------------------------------
 # The runtime image is Python 3.12-slim; the build stage installs the package
-# and its dependencies into a wheel so the runtime stage stays small.
+# and its dependencies into a separate prefix so the runtime stage stays small.
 FROM python:3.12-slim AS builder
 
 WORKDIR /build
-
-# System deps for the build (pg8000 is pure-Python, but keep the toolchain
-# available in case a dependency ever needs compiling).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY pyproject.toml README.md ./
 COPY src ./src
 
 RUN pip install --upgrade pip build \
-    && pip wheel --no-deps --wheel-dir /wheels . \
     && pip install --prefix=/install --no-warn-script-location .
 
 # ---- stage 2: runtime ----------------------------------------------------------------

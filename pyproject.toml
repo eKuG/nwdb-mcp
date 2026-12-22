@@ -3,8 +3,8 @@ name = "nwdb-mcp"
 version = "0.1.0"
 description = "MCP server for NightsWatchDB. Inspect OpenTelemetry and LLM agent traces, search logs, query metrics and run read-only SQL."
 readme = "README.md"
-requires-python = ">=3.10"
-license = {text = "MIT"}
+requires-python = ">=3.11"
+license = {text = "Apache-2.0"}
 dependencies = [
     "mcp>=2.4.0",
     "httpx>=0.27",
