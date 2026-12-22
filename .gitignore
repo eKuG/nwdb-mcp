@@ -1,0 +1,23 @@
+# Python environments and build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+.coverage
+
+# Local configuration, data, and development notes
+.env
+.env.*
+.DS_Store
+.memory/
+PROGRESS.md
+nwdb-data/
+
+# Separate upstream checkout for the Docker integration stack
+nightswatchdb/
